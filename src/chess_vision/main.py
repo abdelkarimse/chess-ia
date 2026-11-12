@@ -10,7 +10,7 @@ import chess.engine
 from ultralytics import YOLO
 
 torch.backends.cudnn.benchmark = True
-
+hedi love ahmed
 # =====================================================================
 # 1. CONFIGURATION
 # =====================================================================
