@@ -17,10 +17,11 @@ torch.backends.cudnn.benchmark = True
 DROIDCAM_SOURCE = "http://192.168.31.119:4747/video"
 CALIB_FILE = "board_corners.npz"
 
-DEFAULT_CONF_THRESH = 0.40
-NMS_IOU_THRESH = 0.45
-EMA_ALPHA = 0.28
-HOLD_SECONDS = 1.0
+INFER_IMGSZ = 800              # Matches yolo11m high-res training (set 640 if you want higher FPS)
+DEFAULT_CONF_THRESH = 0.38
+NMS_IOU_THRESH = 0.50
+EMA_ALPHA = 0.30
+HOLD_SECONDS = 0.95
 
 STOCKFISH_CANDIDATES = [
     "stockfish.exe",
@@ -32,12 +33,14 @@ STOCKFISH_CANDIDATES = [
 ]
 STOCKFISH_PATH = next((p for p in STOCKFISH_CANDIDATES if p and os.path.exists(p)), None)
 
-for candidate in ["models/best.pt", "best.pt"]:
-    if os.path.exists(candidate):
-        MODEL_PATH = candidate
-        break
-else:
-    raise FileNotFoundError("Could not find model weights inside models/best.pt")
+MODEL_CANDIDATES = [
+    "models/best.pt",
+    "runs/chess_yolo11m/exp_high_acc/weights/best.pt",
+    "best.pt",
+]
+MODEL_PATH = next((p for p in MODEL_CANDIDATES if os.path.exists(p)), None)
+if MODEL_PATH is None:
+    raise FileNotFoundError("Could not find model weights in models/best.pt or runs/chess_yolo11m/")
 
 YOLO_TO_CHESS = {
     "white-pawn":   (chess.PAWN, chess.WHITE),
@@ -94,10 +97,35 @@ class ThreadedCamera:
 
 
 # =====================================================================
-# 3. AUTOMATIC CORNER DETECTION ALGORITHMS
+# 3. BASE-ANCHOR SPATIAL DEDUPLICATION
+# =====================================================================
+def deduplicate_by_base_point(detections: list, radius_px: float = 18.0) -> list:
+    """
+    Unlike standard box IoU NMS (which can accidentally suppress a back-rank piece
+    standing behind a tall front-rank piece), this deduplicates boxes whose circular
+    BASES sit on the exact same physical spot on the board.
+    detections: list of dicts with keys [x1, y1, x2, y2, base_x, base_y, conf, cls_name]
+    """
+    if not detections:
+        return []
+    detections = sorted(detections, key=lambda d: d["conf"], reverse=True)
+    kept = []
+    for d in detections:
+        duplicate = False
+        for k in kept:
+            dist = np.hypot(d["base_x"] - k["base_x"], d["base_y"] - k["base_y"])
+            if dist < radius_px:
+                duplicate = True
+                break
+        if not duplicate:
+            kept.append(d)
+    return kept
+
+
+# =====================================================================
+# 4. AUTOMATIC CORNER DETECTION ALGORITHMS
 # =====================================================================
 def order_quad_points(pts: np.ndarray) -> np.ndarray:
-    """Orders 4 points strictly as: Top-Left, Top-Right, Bottom-Right, Bottom-Left."""
     rect = np.zeros((4, 2), dtype=np.float32)
     s = pts.sum(axis=1)
     diff = np.diff(pts, axis=1).reshape(-1)
@@ -109,12 +137,6 @@ def order_quad_points(pts: np.ndarray) -> np.ndarray:
 
 
 def auto_detect_corners_from_pieces(raw_detections: list, frame_shape: tuple):
-    """
-    Auto-calibrates the 8x8 board corners using the detected White and Black pieces
-    at the starting position. Also automatically determines if Black is at the bottom.
-    raw_detections: list of (base_x, base_y, is_white, conf)
-    Returns: (corners_list, black_at_bottom) or (None, None)
-    """
     if frame_shape is None or len(raw_detections) < 12:
         return None, None
 
@@ -122,7 +144,6 @@ def auto_detect_corners_from_pieces(raw_detections: list, frame_shape: tuple):
     pts = np.array([[d[0], d[1]] for d in raw_detections], dtype=np.float32)
     colors = np.array([1 if d[2] else 0 for d in raw_detections])
 
-    # Filter spatial outliers (e.g., background desk detections far from the board cluster)
     median_pt = np.median(pts, axis=0)
     dists = np.linalg.norm(pts - median_pt, axis=1)
     inliers = dists < np.percentile(dists, 88)
@@ -132,7 +153,6 @@ def auto_detect_corners_from_pieces(raw_detections: list, frame_shape: tuple):
     if len(pts) < 10:
         return None, None
 
-    # Determine orientation: Are Black pieces lower in the image (higher Y) than White pieces?
     white_pts = pts[colors == 1]
     black_pts = pts[colors == 0]
     if len(white_pts) >= 4 and len(black_pts) >= 4:
@@ -140,13 +160,11 @@ def auto_detect_corners_from_pieces(raw_detections: list, frame_shape: tuple):
     else:
         black_at_bottom = True
 
-    # Fit convex hull & minimum area quadrilateral around piece centers
     hull = cv2.convexHull(pts)
     rect = cv2.minAreaRect(hull)
     box = cv2.boxPoints(rect)
     quad = order_quad_points(box)
 
-    # Expand piece-center quad outward from 7x7 center span to full 8x8 outer border
     center = np.mean(quad, axis=0)
     scale_x = 8.15 / 7.0
     scale_y = 8.20 / 7.0
@@ -161,9 +179,6 @@ def auto_detect_corners_from_pieces(raw_detections: list, frame_shape: tuple):
 
 
 def auto_detect_corners_from_edges(frame: np.ndarray):
-    """
-    Finds the largest quadrilateral chessboard contour using Canny edges + PolyDP.
-    """
     if frame is None:
         return None
 
@@ -196,7 +211,7 @@ def auto_detect_corners_from_edges(frame: np.ndarray):
 
 
 # =====================================================================
-# 4. EMA STATE TRACKER + VISUAL MOTION DETECTOR
+# 5. EMA STATE TRACKER (WITH CHESS-RULE PRIOR FUSION)
 # =====================================================================
 class BoardStateTracker:
     def __init__(self, alpha=EMA_ALPHA):
@@ -214,7 +229,7 @@ class BoardStateTracker:
             gray = cv2.cvtColor(warped_bgr, cv2.COLOR_BGR2GRAY)
             self.ref_warped_gray = cv2.GaussianBlur(gray, (5, 5), 0)
 
-    def update(self, frame_obs: dict):
+    def update(self, frame_obs: dict, board: chess.Board):
         for sq in chess.SQUARES:
             obs = frame_obs.get(sq)
             target_color = np.zeros(3, dtype=np.float32)
@@ -234,6 +249,12 @@ class BoardStateTracker:
                 self.type_ema[sq] *= (1.0 - self.alpha)
                 self.type_ema[sq, p_type] += self.alpha * conf
 
+                # Chess-rule prior: if the piece color matches the known piece sitting on this
+                # square in `board`, gently reinforce its known piece_type so labels never flicker
+                known = board.piece_at(sq)
+                if known is not None and known.color == p_color:
+                    self.type_ema[sq, known.piece_type] += self.alpha * 0.25
+
             self.color_ema[sq] = (1.0 - self.alpha) * self.color_ema[sq] + self.alpha * target_color
 
     def stable_squares(self):
@@ -241,7 +262,7 @@ class BoardStateTracker:
         for sq in chess.SQUARES:
             empty_p, white_p, black_p = self.color_ema[sq]
             occ_p = white_p + black_p
-            if occ_p > 0.45 and occ_p > empty_p:
+            if occ_p > 0.44 and occ_p > empty_p:
                 p_color = chess.WHITE if white_p >= black_p else chess.BLACK
                 best_type = int(np.argmax(self.type_ema[sq, 1:])) + 1
                 if self.type_ema[sq, best_type] <= 0.01:
@@ -268,7 +289,7 @@ class BoardStateTracker:
 
 
 # =====================================================================
-# 5. PERSPECTIVE GRID MAPPER (WITH DRAGGABLE CORNERS & AUTO-CALIB)
+# 6. PERSPECTIVE GRID MAPPER
 # =====================================================================
 class BoardMapper:
     def __init__(self, black_at_bottom=True):
@@ -308,7 +329,6 @@ class BoardMapper:
         self.save_calibration()
 
     def handle_mouse(self, event, x: int, y: int):
-        """Supports clicking 4 corners initially AND dragging existing yellow corners to fine-tune."""
         if event == cv2.EVENT_LBUTTONDOWN:
             if self.is_calibrated:
                 for idx, pt in enumerate(self.corners):
@@ -413,7 +433,7 @@ class BoardMapper:
 
 
 # =====================================================================
-# 6. HYBRID MOVE DETECTOR
+# 7. HYBRID MOVE DETECTOR
 # =====================================================================
 def match_best_legal_move(board: chess.Board, detected_squares: dict, sq_diffs: np.ndarray):
     def score_board(b: chess.Board):
@@ -464,7 +484,7 @@ def match_best_legal_move(board: chess.Board, detected_squares: dict, sq_diffs: 
 
 
 # =====================================================================
-# 7. MAIN APPLICATION LOOP
+# 8. MAIN APPLICATION LOOP
 # =====================================================================
 def main():
     use_cuda = torch.cuda.is_available()
@@ -472,7 +492,7 @@ def main():
     use_half = use_cuda and MODEL_PATH.endswith(".pt")
     quantize = 16 if use_half else None
 
-    print(f"Loading model: {MODEL_PATH} on {device} (FP16={use_half})")
+    print(f"Loading model: {MODEL_PATH} on {device} (FP16={use_half}, imgsz={INFER_IMGSZ})")
     model = YOLO(MODEL_PATH, task="detect")
 
     engine = None
@@ -482,8 +502,8 @@ def main():
     else:
         print("WARNING: Stockfish binary not found! Set STOCKFISH_PATH in script.")
 
-    dummy = np.zeros((640, 640, 3), dtype=np.uint8)
-    model.predict(dummy, imgsz=640, device=device, quantize=quantize, verbose=False)
+    dummy = np.zeros((INFER_IMGSZ, INFER_IMGSZ, 3), dtype=np.uint8)
+    model.predict(dummy, imgsz=INFER_IMGSZ, device=device, quantize=quantize, verbose=False)
 
     cam = ThreadedCamera(DROIDCAM_SOURCE)
     conf_thresh = DEFAULT_CONF_THRESH
@@ -497,7 +517,6 @@ def main():
     show_topdown = True
     auto_calibrated_once = mapper.is_calibrated
 
-    # Cached state across idle camera ticks so key handlers never receive None
     last_frame = None
     last_warped = None
     last_raw_detections = []
@@ -507,7 +526,7 @@ def main():
         if mapper.is_calibrated
         else "Press [A] Auto-Detect from Pieces | [G] Edge Detect | Or Click 4 Corners"
     )
-    win_name = "Chess Vision (Main Camera)"
+    win_name = "Chess Vision (YOLOv11m High-Precision)"
     cv2.namedWindow(win_name)
 
     def on_mouse(event, x, y, flags, param):
@@ -530,7 +549,6 @@ def main():
         elif key == ord('-'):
             conf_thresh = max(0.15, conf_thresh - 0.05)
         elif key == ord('a'):
-            # Method 1: Auto-detect corners from YOLO pieces
             if frame is not None:
                 corners, b_bottom = auto_detect_corners_from_pieces(raw_detections, frame.shape)
                 if corners is not None:
@@ -539,11 +557,9 @@ def main():
                     w_img = mapper.warp_board(frame)
                     tracker.capture_reference(w_img)
                     banner_msg = "AUTO-CALIBRATED from pieces! Drag yellow dots to tweak."
-                    print("[AUTO-CALIB] Success using YOLO piece layout!")
                 else:
                     banner_msg = f"Auto-Calib failed: Only {len(raw_detections)}/12 pieces visible."
         elif key == ord('g'):
-            # Method 2: Auto-detect corners from OpenCV board edges
             if frame is not None:
                 corners = auto_detect_corners_from_edges(frame)
                 if corners is not None:
@@ -552,7 +568,6 @@ def main():
                     w_img = mapper.warp_board(frame)
                     tracker.capture_reference(w_img)
                     banner_msg = "AUTO-CALIBRATED from board edges! Drag yellow dots to tweak."
-                    print("[AUTO-CALIB] Success using OpenCV quad contour!")
                 else:
                     banner_msg = "Edge Auto-Calib couldn't find a clear 4-corner frame. Try [A]!"
         elif key == ord('f'):
@@ -581,16 +596,6 @@ def main():
     prev_time = time.perf_counter()
     last_seq = -1
 
-    print("\n--- CONTROLS ---")
-    print("[A]         : AUTO-DETECT corners from pieces (Works with all 32 pieces on board!)")
-    print("[G]         : AUTO-DETECT corners from board edges/contour")
-    print("Mouse Drag  : Click & drag any of the 4 yellow corners to fine-tune")
-    print("[F]         : Flip board orientation (Black at bottom <-> White at bottom)")
-    print("[T]         : Toggle 800x800 Top-Down Inspector window")
-    print("[C]         : Clear calibration")
-    print("[R]         : Reset game & capture clean reference board")
-    print("[Q]         : Quit\n")
-
     try:
         while True:
             ret, frame, seq = cam.read()
@@ -604,12 +609,14 @@ def main():
 
             h, w, _ = frame.shape
 
+            # Keep agnostic_nms=False inside YOLO so a front pawn doesn't suppress a back rook,
+            # then apply base-point spatial deduplication below!
             results = model.predict(
                 frame,
-                imgsz=640,
+                imgsz=INFER_IMGSZ,
                 conf=conf_thresh,
                 iou=NMS_IOU_THRESH,
-                agnostic_nms=True,
+                agnostic_nms=False,
                 device=device,
                 quantize=quantize,
                 verbose=False
@@ -625,19 +632,28 @@ def main():
                 cls_arr = boxes.cls.cpu().numpy().astype(int)
                 conf_arr = boxes.conf.cpu().numpy()
 
+                candidates = []
                 for i in range(len(xyxy_arr)):
                     conf = float(conf_arr[i])
                     cls_name = model.names[cls_arr[i]]
+                    if cls_name not in YOLO_TO_CHESS:
+                        continue
                     x1, y1, x2, y2 = xyxy_arr[i].astype(int)
-
                     box_w = x2 - x1
                     base_x = (x1 + x2) >> 1
                     base_y = int(y2 - max(4, box_w * 0.28))
+                    candidates.append({
+                        "x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                        "base_x": base_x, "base_y": base_y,
+                        "conf": conf, "cls_name": cls_name
+                    })
 
-                    if cls_name in YOLO_TO_CHESS:
-                        raw_detections.append((base_x, base_y, "white" in cls_name, conf))
+                # Deduplicate multiple class predictions sitting on the exact same physical base
+                deduped = deduplicate_by_base_point(candidates, radius_px=18.0)
 
-                # Auto-calibrate on the very first startup frame if enough pieces are visible
+                for d in deduped:
+                    raw_detections.append((d["base_x"], d["base_y"], "white" in d["cls_name"], d["conf"]))
+
                 if not mapper.is_calibrated and not auto_calibrated_once and len(raw_detections) >= 16:
                     corners, b_bottom = auto_detect_corners_from_pieces(raw_detections, frame.shape)
                     if corners is not None:
@@ -645,24 +661,22 @@ def main():
                         auto_calibrated_once = True
                         banner_msg = "AUTO-CALIBRATED! Drag yellow corners if needed, then press [R]"
 
-                for i in range(len(xyxy_arr)):
-                    conf = float(conf_arr[i])
-                    cls_name = model.names[cls_arr[i]]
-                    x1, y1, x2, y2 = xyxy_arr[i].astype(int)
-                    box_w = x2 - x1
-                    base_x = (x1 + x2) >> 1
-                    base_y = int(y2 - max(4, box_w * 0.28))
-
-                    sq = mapper.pixel_to_square(base_x, base_y)
+                for d in deduped:
+                    sq = mapper.pixel_to_square(d["base_x"], d["base_y"])
                     if mapper.is_calibrated and sq is None:
                         continue
 
                     piece_count += 1
+                    cls_name = d["cls_name"]
+                    conf = d["conf"]
+                    x1, y1, x2, y2 = d["x1"], d["y1"], d["x2"], d["y2"]
+                    base_x, base_y = d["base_x"], d["base_y"]
+
                     color = (255, 255, 0) if "white" in cls_name else (0, 140, 255)
                     cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
                     cv2.circle(frame, (base_x, base_y), 4, (0, 0, 255), -1)
 
-                    if sq is not None and cls_name in YOLO_TO_CHESS:
+                    if sq is not None:
                         p_type, p_color = YOLO_TO_CHESS[cls_name]
                         if sq not in frame_obs or conf > frame_obs[sq][2]:
                             frame_obs[sq] = (p_type, p_color, conf)
@@ -686,7 +700,7 @@ def main():
                 tracker.capture_reference(warped)
 
             now = time.perf_counter()
-            tracker.update(frame_obs)
+            tracker.update(frame_obs, board)
             detected_squares = tracker.stable_squares()
             sq_diffs = tracker.compute_square_diff(warped, mapper.black_at_bottom)
 
