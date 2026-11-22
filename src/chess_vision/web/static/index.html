@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Chess Vision</title>
+  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><text y='14' font-size='14'>&#9822;</text></svg>" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">&#9822;</span>
+      <h1>Chess Vision</h1>
+    </div>
+    <div class="metrics">
+      <span class="metric"><b id="m-fps">--</b> fps</span>
+      <span class="metric"><b id="m-pieces">--</b> pieces</span>
+      <span class="metric" id="m-engine">engine --</span>
+      <button class="iconbtn" id="btn-sound" type="button" aria-pressed="true" title="Sound (M)">
+        <span id="sound-icon">&#128266;</span>
+      </button>
+      <span class="dot" id="m-link" title="connection"></span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- ------------------------------------------------------ camera -->
+    <section class="card">
+      <div class="card-head">
+        <h2>Camera</h2>
+        <span class="tag" id="cal-tag">not calibrated</span>
+      </div>
+
+      <div class="canvas-wrap">
+        <canvas id="camera" width="960" height="540"></canvas>
+        <div class="hint" id="camera-hint" hidden></div>
+      </div>
+
+      <div class="clock" id="clock">
+        <div class="clock-side" id="clock-black">
+          <span class="clock-label">Black</span>
+          <span class="clock-time" id="time-black">5:00</span>
+        </div>
+        <div class="clock-side" id="clock-white">
+          <span class="clock-label">White</span>
+          <span class="clock-time" id="time-white">5:00</span>
+        </div>
+      </div>
+
+      <div class="controls">
+        <button class="btn primary" id="btn-detect">Auto-detect board</button>
+        <button class="btn" id="btn-pick">Pick 4 corners</button>
+        <button class="btn" id="btn-flip" title="Rotate the board a quarter turn">Rotate</button>
+        <button class="btn" id="btn-clear">Clear</button>
+      </div>
+      <div class="controls">
+        <button class="btn" id="btn-clock">Start clock</button>
+        <button class="btn" id="btn-press">Press</button>
+        <button class="btn" id="btn-clock-reset">Reset clock</button>
+        <label class="slider">
+          Confidence <b id="conf-value">0.38</b>
+          <input type="range" id="conf" min="10" max="90" value="38" />
+        </label>
+      </div>
+    </section>
+
+    <!-- -------------------------------------------------- simulation -->
+    <section class="card">
+      <div class="card-head">
+        <h2>Simulation</h2>
+        <div class="segmented" id="source-toggle">
+          <button class="seg active" data-source="observed">Detected</button>
+          <button class="seg" data-source="tracked">Game</button>
+        </div>
+      </div>
+
+      <div class="board-wrap">
+        <div class="evalbar" id="evalbar"><span id="evalfill"></span></div>
+        <canvas id="sim" width="640" height="640"></canvas>
+      </div>
+
+      <div class="advice">
+        <div class="advice-row">
+          <span class="swatch white"></span>
+          <span class="advice-label">White</span>
+          <span class="advice-move" id="adv-white">&mdash;</span>
+          <span class="advice-eval" id="adv-white-eval"></span>
+        </div>
+        <div class="advice-line" id="adv-white-line"></div>
+        <div class="advice-row">
+          <span class="swatch black"></span>
+          <span class="advice-label">Black</span>
+          <span class="advice-move" id="adv-black">&mdash;</span>
+          <span class="advice-eval" id="adv-black-eval"></span>
+        </div>
+        <div class="advice-line" id="adv-black-line"></div>
+      </div>
+
+      <div class="controls">
+        <button class="btn primary" id="btn-analyze">Analyze position</button>
+        <button class="btn" id="btn-newgame">New game</button>
+        <label class="switch">
+          <input type="checkbox" id="auto-move" checked />
+          <span>Follow moves</span>
+        </label>
+      </div>
+
+      <code class="fen" id="fen">&mdash;</code>
+    </section>
+  </main>
+
+  <footer class="statusbar">
+    <span class="status-dot" id="status-dot"></span>
+    <span id="status-text">Connecting&hellip;</span>
+    <span class="spacer"></span>
+    <span class="muted" id="status-meta"></span>
+  </footer>
+
+  <!-- The MJPEG stream feeds the camera canvas. It is clipped rather than
+       display:none, because a hidden element is not guaranteed to keep
+       decoding frames of a multipart stream. -->
+  <img id="feed" alt="" class="offscreen" />
+  <script src="/static/sound.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

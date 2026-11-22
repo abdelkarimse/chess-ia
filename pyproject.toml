@@ -1,6 +1,6 @@
 [project]
 name = "chess-vision"
-version = "0.1.0"
+version = "0.2.0"
 description = "Add your description here"
 readme = "README.md"
 authors = [
@@ -8,12 +8,15 @@ authors = [
 ]
 requires-python = ">=3.13"
 dependencies = [
+    "fastapi>=0.115",
     "lap>=0.5.14",
     "numpy>=2.5.4",
     "onnxruntime-gpu>=1.31.1",
     "opencv-python>=5.0.0.93",
     "python-chess>=1.999",
+    "python-multipart>=0.0.9",
     "ultralytics>=8.4.210",
+    "uvicorn[standard]>=0.32",
 ]
 
 [project.scripts]

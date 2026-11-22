@@ -8,3 +8,14 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Model weights pulled down at runtime (SAM, YOLO-World, the CLIP text encoder
+# ultralytics caches for it). models/best.pt is the trained piece model and is
+# tracked on purpose.
+/*.pt
+weights/
+
+# Benchmark and calibration artefacts
+benchmark-out/
+.benchmark_corners.npz
+datasets/
