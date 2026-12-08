@@ -3,120 +3,156 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#2563eb" />
+  <meta name="description" content="Chess Vision — Point a camera at a real chessboard and get a live, playable read of the position." />
   <title>Chess Vision</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/style.css" />
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><text y='14' font-size='14'>&#9822;</text></svg>" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='24' font-size='24'>&#9822;</text></svg>" />
+  <link rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'><text y='140' font-size='140'>&#9822;</text></svg>" />
 </head>
 <body>
-  <header class="topbar">
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Header -->
+  <header class="topbar" role="banner">
     <div class="brand">
-      <span class="brand-mark">&#9822;</span>
+      <span class="brand-mark" aria-hidden="true">&#9822;</span>
       <h1>Chess Vision</h1>
     </div>
-    <div class="metrics">
-      <span class="metric"><b id="m-fps">--</b> fps</span>
-      <span class="metric"><b id="m-pieces">--</b> pieces</span>
-      <span class="metric" id="m-engine">engine --</span>
-      <button class="iconbtn" id="btn-sound" type="button" aria-pressed="true" title="Sound (M)">
-        <span id="sound-icon">&#128266;</span>
+
+    <div class="metrics" role="status" aria-label="System metrics">
+      <span class="metric">
+        <span id="m-fps" aria-label="Frames per second">--</span>
+        <span aria-hidden="true">fps</span>
+      </span>
+      <span class="metric">
+        <span id="m-pieces" aria-label="Detected pieces">--</span>
+        <span aria-hidden="true">pieces</span>
+      </span>
+      <span class="metric" id="m-engine" aria-label="Engine status">engine --</span>
+
+      <button class="iconbtn" id="btn-sound" type="button" aria-pressed="true" aria-label="Toggle sound (M)" title="Sound (M)">
+        <span id="sound-icon" aria-hidden="true">&#128266;</span>
       </button>
-      <span class="dot" id="m-link" title="connection"></span>
+
+      <span id="m-link" class="status-indicator" role="status" aria-label="Connection status" title="Connection"></span>
     </div>
   </header>
 
-  <main class="layout">
-    <!-- ------------------------------------------------------ camera -->
-    <section class="card">
-      <div class="card-head">
-        <h2>Camera</h2>
-        <span class="tag" id="cal-tag">not calibrated</span>
+  <!-- Main Content -->
+  <main class="layout" role="main">
+    <!-- Camera Panel -->
+    <section class="card" aria-labelledby="camera-title">
+      <header class="card-header">
+        <h2 id="camera-title" class="card-title">Camera</h2>
+        <span id="cal-tag" class="card-badge" aria-live="polite">not calibrated</span>
+      </header>
+
+      <div class="canvas-wrapper" id="camera-wrapper">
+        <canvas id="camera" width="960" height="540" aria-label="Live camera feed with board overlay"></canvas>
+        <div class="hint" id="camera-hint" hidden aria-live="polite"></div>
       </div>
 
-      <div class="canvas-wrap">
-        <canvas id="camera" width="960" height="540"></canvas>
-        <div class="hint" id="camera-hint" hidden></div>
-      </div>
-
-      <div class="clock" id="clock">
-        <div class="clock-side" id="clock-black">
+      <!-- Clock -->
+      <div class="clock" id="clock" role="timer" aria-label="Game clock">
+        <div class="clock-side" id="clock-black" role="timer" aria-label="Black clock">
           <span class="clock-label">Black</span>
-          <span class="clock-time" id="time-black">5:00</span>
+          <span class="clock-time" id="time-black" aria-live="polite">5:00</span>
         </div>
-        <div class="clock-side" id="clock-white">
+        <div class="clock-side" id="clock-white" role="timer" aria-label="White clock">
           <span class="clock-label">White</span>
-          <span class="clock-time" id="time-white">5:00</span>
+          <span class="clock-time" id="time-white" aria-live="polite">5:00</span>
         </div>
       </div>
 
-      <div class="controls">
-        <button class="btn primary" id="btn-detect">Auto-detect board</button>
-        <button class="btn" id="btn-pick">Pick 4 corners</button>
-        <button class="btn" id="btn-flip" title="Rotate the board a quarter turn">Rotate</button>
-        <button class="btn" id="btn-clear">Clear</button>
+      <!-- Camera Controls -->
+      <div class="controls" role="group" aria-label="Camera controls">
+        <button class="btn primary" id="btn-detect" type="button">Auto-detect board</button>
+        <button class="btn" id="btn-pick" type="button" aria-pressed="false">Pick 4 corners</button>
+        <button class="btn" id="btn-flip" type="button" title="Rotate the board a quarter turn (F)">Rotate</button>
+        <button class="btn" id="btn-clear" type="button">Clear</button>
       </div>
-      <div class="controls">
-        <button class="btn" id="btn-clock">Start clock</button>
-        <button class="btn primary" id="btn-press" title="Press the clock and read the move (P)">Press &amp; read</button>
-        <button class="btn" id="btn-clock-reset">Reset clock</button>
-        <label class="slider">
-          Confidence <b id="conf-value">0.38</b>
-          <input type="range" id="conf" min="10" max="90" value="38" />
-        </label>
+
+      <div class="controls" role="group" aria-label="Game controls">
+        <button class="btn" id="btn-clock" type="button">Start clock</button>
+        <button class="btn primary" id="btn-press" type="button" title="Press the clock and read the move (P)">Press &amp; read</button>
+        <button class="btn" id="btn-clock-reset" type="button">Reset clock</button>
+
+        <div class="slider-group">
+          <label for="conf">
+            Confidence
+            <strong id="conf-value">0.38</strong>
+            <input type="range" id="conf" min="10" max="90" value="38" step="1" aria-label="Detection confidence threshold">
+          </label>
+        </div>
       </div>
     </section>
 
-    <!-- -------------------------------------------------- simulation -->
-    <section class="card">
-      <div class="card-head">
-        <h2>Simulation</h2>
-        <div class="segmented" id="source-toggle">
-          <button class="seg active" data-source="observed">Detected</button>
-          <button class="seg" data-source="tracked">Game</button>
+    <!-- Simulation Panel -->
+    <section class="card" aria-labelledby="sim-title">
+      <header class="card-header">
+        <h2 id="sim-title" class="card-title">Simulation</h2>
+        <div class="segmented" id="source-toggle" role="tablist" aria-label="Board view source">
+          <button class="segment active" role="tab" aria-selected="true" data-source="observed" id="tab-observed">Detected</button>
+          <button class="segment" role="tab" aria-selected="false" data-source="tracked" id="tab-tracked">Game</button>
         </div>
+      </header>
+
+      <div class="board-wrapper">
+        <div class="eval-bar" id="evalbar" role="img" aria-label="Evaluation bar showing position advantage">
+          <span id="evalfill" class="eval-bar-fill"></span>
+          <span class="eval-bar-marker" aria-hidden="true"></span>
+        </div>
+        <canvas id="sim" width="640" height="640" aria-label="Flat board visualization showing current position"></canvas>
       </div>
 
-      <div class="board-wrap">
-        <div class="evalbar" id="evalbar"><span id="evalfill"></span></div>
-        <canvas id="sim" width="640" height="640"></canvas>
-      </div>
+      <!-- Engine Advice -->
+      <div class="advice" aria-labelledby="advice-title">
+        <h3 id="advice-title" class="visually-hidden">Engine Advice</h3>
 
-      <div class="advice">
         <div class="advice-row">
-          <span class="swatch white"></span>
+          <span class="advice-swatch white" aria-hidden="true"></span>
           <span class="advice-label">White</span>
-          <span class="advice-move" id="adv-white">&mdash;</span>
-          <span class="advice-eval" id="adv-white-eval"></span>
+          <span class="advice-move" id="adv-white" aria-live="polite">&mdash;</span>
+          <span class="advice-eval" id="adv-white-eval" aria-live="polite"></span>
         </div>
-        <div class="advice-line" id="adv-white-line"></div>
+        <div class="advice-line" id="adv-white-line" aria-live="polite"></div>
+
         <div class="advice-row">
-          <span class="swatch black"></span>
+          <span class="advice-swatch black" aria-hidden="true"></span>
           <span class="advice-label">Black</span>
-          <span class="advice-move" id="adv-black">&mdash;</span>
-          <span class="advice-eval" id="adv-black-eval"></span>
+          <span class="advice-move" id="adv-black" aria-live="polite">&mdash;</span>
+          <span class="advice-eval" id="adv-black-eval" aria-live="polite"></span>
         </div>
-        <div class="advice-line" id="adv-black-line"></div>
+        <div class="advice-line" id="adv-black-line" aria-live="polite"></div>
       </div>
 
-      <div class="controls">
-        <button class="btn primary" id="btn-analyze">Analyze position</button>
-        <button class="btn" id="btn-newgame">New game</button>
+      <!-- Analysis Controls -->
+      <div class="controls" role="group" aria-label="Analysis controls">
+        <button class="btn primary" id="btn-analyze" type="button">Analyze position</button>
+        <button class="btn" id="btn-newgame" type="button">New game</button>
       </div>
 
-      <code class="fen" id="fen">&mdash;</code>
+      <code class="fen-display" id="fen" aria-label="Current position FEN">&mdash;</code>
     </section>
   </main>
 
-  <footer class="statusbar">
-    <span class="status-dot" id="status-dot"></span>
-    <span id="status-text">Connecting&hellip;</span>
-    <span class="spacer"></span>
-    <span class="muted" id="status-meta"></span>
+  <!-- Status Bar -->
+  <footer class="statusbar" role="contentinfo" aria-label="Status">
+    <span id="status-dot" class="status-dot" aria-hidden="true"></span>
+    <span id="status-text" aria-live="polite">Connecting&hellip;</span>
+    <span class="spacer" aria-hidden="true"></span>
+    <span class="muted" id="status-meta" aria-live="polite"></span>
   </footer>
 
-  <!-- The MJPEG stream feeds the camera canvas. It is clipped rather than
-       display:none, because a hidden element is not guaranteed to keep
-       decoding frames of a multipart stream. -->
+  <!-- MJPEG Feed (offscreen) -->
   <img id="feed" alt="" class="offscreen" />
+
+  <!-- Scripts -->
   <script src="/static/sound.js"></script>
   <script src="/static/app.js"></script>
 </body>

@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="boardGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#2563eb;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#1e40af;stop-opacity:1" />
+    </linearGradient>
+    <linearGradient id="pieceGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#f8fafc;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#e2e8f0;stop-opacity:1" />
+    </linearGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="4" result="coloredBlur"/>
+      <feMerge>
+        <feMergeNode in="coloredBlur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  
+  <!-- Background circle -->
+  <circle cx="64" cy="64" r="60" fill="url(#boardGrad)" filter="url(#glow)"/>
+  
+  <!-- Chess board pattern -->
+  <g transform="translate(16, 16)">
+    <rect x="0" y="0" width="96" height="96" fill="none"/>
+    <g fill="#1e40af" opacity="0.3">
+      <rect x="0" y="0" width="12" height="12"/>
+      <rect x="24" y="0" width="12" height="12"/>
+      <rect x="48" y="0" width="12" height="12"/>
+      <rect x="72" y="0" width="12" height="12"/>
+      <rect x="12" y="12" width="12" height="12"/>
+      <rect x="36" y="12" width="12" height="12"/>
+      <rect x="60" y="12" width="12" height="12"/>
+      <rect x="84" y="12" width="12" height="12"/>
+      <rect x="0" y="24" width="12" height="12"/>
+      <rect x="24" y="24" width="12" height="12"/>
+      <rect x="48" y="24" width="12" height="12"/>
+      <rect x="72" y="24" width="12" height="12"/>
+      <rect x="12" y="36" width="12" height="12"/>
+      <rect x="36" y="36" width="12" height="12"/>
+      <rect x="60" y="36" width="12" height="12"/>
+      <rect x="84" y="36" width="12" height="12"/>
+      <rect x="0" y="48" width="12" height="12"/>
+      <rect x="24" y="48" width="12" height="12"/>
+      <rect x="48" y="48" width="12" height="12"/>
+      <rect x="72" y="48" width="12" height="12"/>
+      <rect x="12" y="60" width="12" height="12"/>
+      <rect x="36" y="60" width="12" height="12"/>
+      <rect x="60" y="60" width="12" height="12"/>
+      <rect x="84" y="60" width="12" height="12"/>
+      <rect x="0" y="72" width="12" height="12"/>
+      <rect x="24" y="72" width="12" height="12"/>
+      <rect x="48" y="72" width="12" height="12"/>
+      <rect x="72" y="72" width="12" height="12"/>
+      <rect x="12" y="84" width="12" height="12"/>
+      <rect x="36" y="84" width="12" height="12"/>
+      <rect x="60" y="84" width="12" height="12"/>
+      <rect x="84" y="84" width="12" height="12"/>
+    </g>
+  </g>
+  
+  <!-- King piece -->
+  <g transform="translate(64, 64)">
+    <!-- Base -->
+    <ellipse cx="0" cy="18" rx="18" ry="6" fill="url(#pieceGrad)" stroke="#1e40af" stroke-width="1.5"/>
+    <!-- Body -->
+    <path d="M-14,18 Q-14,-10 -6,-20 Q2,-10 14,18 Z" fill="url(#pieceGrad)" stroke="#1e40af" stroke-width="1.5"/>
+    <!-- Cross on top -->
+    <path d="M-4,-20 L4,-20 M0,-24 L0,-16" stroke="#1e40af" stroke-width="2.5" stroke-linecap="round"/>
+    <!-- Decorative ring -->
+    <circle cx="0" cy="-2" r="8" fill="none" stroke="#2563eb" stroke-width="1.5" opacity="0.7"/>
+  </g>
+  
+  <!-- Camera lens indicator -->
+  <g transform="translate(90, 20)">
+    <circle cx="0" cy="0" r="10" fill="#1e40af" opacity="0.9"/>
+    <circle cx="0" cy="0" r="6" fill="#2563eb" opacity="0.9"/>
+    <circle cx="0" cy="0" r="3" fill="#f8fafc"/>
+  </g>
+</svg>

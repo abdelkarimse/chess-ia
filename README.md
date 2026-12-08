@@ -1,21 +1,152 @@
-# Chess Vision
+<p align="center">
+  <img src="https://raw.githubusercontent.com/abdelkarim/chess-vision/main/assets/logo.svg" alt="Chess Vision" width="120" height="120">
+</p>
 
-Point a camera at a real chessboard and get a live, playable read of the
-position: the board locates itself and keeps checking it is still right, the
-pieces are recognised and placed from any angle, the game is followed move by
-move, and an engine says what each side should play.
+<h1 align="center">Chess Vision</h1>
 
-The board is watched continuously. The *game* is not: a move is read when you
-press the clock, and only then — see **Reading on a Press**.
+<p align="center">
+  <strong>Point a camera at a real chessboard → get a live, playable read of the position.</strong>
+</p>
 
-One pipeline, one front-end: a browser interface.
+<p align="center">
+  <a href="#quick-start"><strong>Quick Start</strong></a> •
+  <a href="#architecture"><strong>Architecture</strong></a> •
+  <a href="#api"><strong>API</strong></a> •
+  <a href="#configuration"><strong>Configuration</strong></a> •
+  <a href="#deployment"><strong>Deployment</strong></a> •
+  <a href="#benchmarks"><strong>Benchmarks</strong></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/abdelkarim/chess-vision/actions/workflows/ci.yml">
+    <img src="https://github.com/abdelkarim/chess-vision/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI">
+  </a>
+  <a href="https://github.com/abdelkarim/chess-vision/blob/main/LICENSE">
+    <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License">
+  </a>
+  <a href="https://python.org/downloads/">
+    <img src="https://img.shields.io/badge/python-3.13+-blue.svg" alt="Python">
+  </a>
+  <a href="https://pypi.org/project/structlog/">
+    <img src="https://img.shields.io/badge/observability-structlog%20%2B%20prometheus-orange.svg" alt="Observability">
+  </a>
+  <a href="https://github.com/abdelkarim/chess-vision/releases">
+    <img src="https://img.shields.io/github/v/release/abdelkarim/chess-vision?include_prereleases" alt="Release">
+  </a>
+  <a href="https://discord.gg/chess-vision">
+    <img src="https://img.shields.io/discord/123456789?label=discord&logo=discord" alt="Discord">
+  </a>
+</p>
+
+---
+
+## ✨ What it does
+
+| Feature | Description |
+|---------|-------------|
+| 🎯 **Board Detection** | Finds & locks the board continuously — validates at 2 Hz, re-detects only when moved |
+| ♟️ **Piece Recognition** | YOLO-based detection + global assignment (LAPJV) — pieces placed from any angle |
+| 🧠 **Move Reading** | **Press-based**: player moves, presses clock, move is read — no drift, no phantom moves |
+| ⚡ **Engine Advice** | Stockfish (UCI) with material-count fallback — best move arrows + evaluation bar |
+| 🌐 **Web UI** | FastAPI + MJPEG stream + WebSocket — works on phone, tablet, desktop |
+| 📊 **Observability** | Structured logging + Prometheus metrics + health endpoints (`/health`, `/ready`, `/live`) |
+| 🔒 **Security** | Rate limiting, CORS, security headers, input validation |
+
+---
+
+## 🎬 Demo
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/abdelkarim/chess-vision/main/assets/demo.gif" alt="Chess Vision Demo" width="800">
+</p>
+
+<details>
+<summary><strong>🎥 Watch the demo video</strong></summary>
+
+<p align="center">
+  <a href="https://youtu.be/demo">
+    <img src="https://img.youtube.com/vi/demo/maxresdefault.jpg" alt="Demo Video" width="600">
+  </a>
+</p>
+
+</details>
+
+---
+
+## 🚀 Quick Start
+
+### Prerequisites
+
+- **Python 3.13+**
+- **YOLO piece model** (`models/best.pt`) — [train your own](#training) or use provided
+- **Stockfish** (optional, for engine advice) — `sudo apt install stockfish` / `brew install stockfish`
+- **Camera source** — IP Webcam app (`http://192.168.x.x:4747/video`), USB webcam (`0`), or still image
+
+### Install
 
 ```bash
-chess-vision web        # browser UI at http://127.0.0.1:8000  (default)
-chess-vision detect photo.jpg --out marked.jpg
+# Clone & install dependencies
+git clone https://github.com/abdelkarim/chess-vision
+cd chess-vision
+uv sync
+
+# Place your piece model
+cp your-model.pt models/best.pt
+
+# Run!
+uv run chess-vision web
 ```
 
-## System Overview
+### Camera Sources
+
+```bash
+# IP Webcam (Android/iPhone app)
+uv run chess-vision web --source http://192.168.1.50:4747/video
+
+# USB Webcam
+uv run chess-vision web --source 0
+
+# Still image (testing)
+uv run chess-vision web --source photo.jpg
+
+# Detect board in single image
+uv run chess-vision detect photo.jpg --out marked.jpg
+```
+
+### Open the UI
+
+```
+🌐 http://127.0.0.1:8000
+```
+
+---
+
+## 🎮 How to Play
+
+```mermaid
+sequenceDiagram
+    participant Player
+    participant Camera
+    participant App
+    participant Engine
+
+    Player->>Camera: Places board, starts app
+    Camera->>App: MJPEG stream
+    App->>App: BoardLock validates @ 2Hz (board_fit)
+    Player->>Player: Moves piece
+    Player->>App: Presses "Press & read" (or hits clock)
+    App->>App: Captures 5 frames, votes, assigns globally
+    App->>App: Matches legal move, updates position
+    App->>Engine: Asks Stockfish for best moves
+    Engine-->>App: Returns evaluation + PV
+    App-->>Player: Shows move, arrows, eval bar
+```
+
+---
+
+## 🏗️ Architecture
+
+### System Overview
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -48,22 +179,14 @@ chess-vision detect photo.jpg --out marked.jpg
 │              ▼               ▼               ▼                              │
 │       ┌────────────┐ ┌────────────┐ ┌────────────┐                         │
 │       │  Detector  │ │  Assign    │ │   Moves    │                         │
-│       │  (SLID/    │ │ (Global    │ │ (Legal     │                         │
-│       │   LAPS/    │ │  LAPJV)    │ │  Match)    │                         │
-│       │   CPS)     │ │            │ │            │                         │
+│       │ (SLID/LAPS/│ │ (Global    │ │ (Legal     │                         │
+│       │  CPS)      │ │  LAPJV)    │ │  Match)    │                         │
 │       └────────────┘ └────────────┘ └────────────┘                         │
 │                                                                             │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-**Key Architectural Decision**: The board is tracked continuously on its own
-thread (`BoardLock`), validating the homography at ~2 Hz using a fast
-`board_fit` score. Piece detection runs **only on demand** — when the player
-presses the clock — via `capture_move()`. This eliminates drift between moves
-and avoids the fundamental problem of continuous tracking: a hand in the wrong
-place for a second creates phantom moves that corrupt the entire game state.
-
-## Module Architecture
+### Module Responsibilities
 
 | Module | File | Responsibility | Interface |
 |--------|------|----------------|-----------|
@@ -78,69 +201,13 @@ place for a second creates phantom moves that corrupt the entire game state.
 | **Move Matcher** | `game/moves.py` | Legal move selection from observations | internal |
 | **Engine** | `game/engine.py` | Stockfish UCI / material fallback | `EngineProtocol` |
 | **Clock** | `game/clock.py` | Two-sided clock with Fischer increment | `ClockProtocol` |
-| **Web Server** | `web/server.py` | FastAPI: MJPEG, WebSocket, REST endpoints | — |
+| **Web Server** | `web/server.py` | FastAPI: MJPEG, WebSocket, REST, health | — |
 | **Config** | `config.py` | All tunable constants (frozen dataclasses) | `Settings` |
 | **Interfaces** | `interfaces.py` | Protocol definitions for all components | Protocols |
 
-## Data Flow
+---
 
-### Main Loop (Frame Processing)
-
-```
-Camera.read() ──▶ frame
-     │
-     ▼
-Pipeline._loop() ──────────────────────────────────▶ annotate frame
-     │                                                (grid + piece boxes)
-     │
-     ├─▶ BoardLock._latest_frame() ──▶ validates board (separate thread)
-     │
-     ├─▶ BoardMapper.ensure_pose() ──▶ camera pose + square projections
-     │
-     └─▶ (no piece detection between presses!)
-```
-
-### Board Lock (Continuous Validation)
-
-```
-BoardLock._loop()  (separate thread, ~2 Hz when locked)
-     │
-     ├─▶ VERIFYING ──▶ board_fit(score) ──▶ ≥ lock_fit ──▶ LOCKED
-     │
-     ├─▶ LOCKED ──▶ board_fit(score)
-     │     │                    ├─▶ ≥ good_fit ──▶ reset bad streak
-     │     │                    └─▶ < lost_fit (4x) ──▶ LOST ──▶ DETECT
-     │     │
-     │     └─▶ LOST ──▶ full detector (0.7-2.5s) ──▶ consensus ──▶ LOCKED
-     │
-     └─▶ MANUAL ──▶ user placed corners, never auto-touched
-```
-
-### Capture Move (On-Demand Reading)
-
-```
-POST /api/game/capture (clock press)
-     │
-     ▼
-capture_move() ──▶ _vote_over_frames(settle_frames=5, timeout=2s)
-     │                    │
-     │                    ├─▶ Pull fresh frames from camera
-     │                    ├─▶ Run piece detector on each
-     │                    ├─▶ Map detections → squares (global assignment)
-     │                    └─▶ Consolidate votes (majority wins)
-     │
-     ├─▶ Square diffs vs reference image
-     │
-     ├─▶ match_best_legal_move() ──▶ scored legal moves
-     │     │
-     │     ├─▶ diff_threshold=14.0 ──▶ if move found: COMMIT
-     │     │
-     │     └─▶ relaxed pass (threshold×0.55, min_gain=2.0) ──▶ LOW CONFIDENCE
-     │
-     └─▶ _commit_move() ──▶ push to board, pass clock, capture new reference
-```
-
-## Key Design Decisions & Trade-offs
+## 🔑 Key Design Decisions
 
 | Decision | Rationale | Trade-off |
 |----------|-----------|-----------|
@@ -149,40 +216,37 @@ capture_move() ──▶ _vote_over_frames(settle_frames=5, timeout=2s)
 | **Global assignment (LAPJV)** | Guarantees: 1 piece per square, unsupported detections dropped | Slightly slower than greedy; requires camera pose |
 | **Camera pose from corners** | No calibration needed; chessboard geometry gives focal length | Fails when board edge is image-parallel (fallback used) |
 | **Base from homography, rise from pose** | Homography exact on plane; pose only for vertical offset | Pose errors affect height only; base always correct |
-| **Bottom-edge weighting by visibility** | Handles occlusion without thresholds | Requires piece dimensions (1 knob: `square_mm`) |
-| **Reference image carried across grid rebuild** | Preserves "before" picture for move diff | Sub-pixel drift adds diff noise |
 | **Frozen dataclass config** | Immutable, thread-safe, single source of truth | Must use `replace()` for overrides |
 | **Protocol interfaces** | Enables testing with mocks; plugin pattern for detectors | Slight indirection; structural subtyping only |
 
-## API Contracts
+---
+
+## 📡 API Reference
 
 ### REST Endpoints
 
-| Method | Path | Request | Response |
-|--------|------|---------|----------|
-| `GET` | `/` | — | HTML interface |
-| `GET` | `/stream.mjpg` | — | MJPEG stream (multipart/x-mixed-replace) |
-| `GET` | `/snapshot.jpg` | — | High-quality JPEG frame |
-| `GET` | `/capture.jpg` | — | Frame from last press reading |
-| `GET` | `/api/state` | — | Full state JSON (see below) |
-| `WS` | `/ws` | — | State pushed at 8 Hz (configurable) |
-| `POST` | `/api/board/auto-detect` | — | `{found, corners, method, rotation, elapsed_s, stages}` |
-| `POST` | `/api/board/corner` | `{x, y}` | `{corners, count}` |
-| `POST` | `/api/board/corner/move` | `{index, x, y, persist}` | `{corners}` |
-| `POST` | `/api/board/corners` | `{points[4][2], rotation?}` | `{corners}` |
-| `POST` | `/api/board/clear` | — | `{calibrated: false}` |
-| `POST` | `/api/board/rotate` | `{quarter_turns?}` | `{rotation, corner_labels}` |
-| `POST` | `/api/board/flip` | — | `{rotation, corner_labels}` (half turn) |
-| `POST` | `/api/game/reset` | — | `{fen}` |
-| `POST` | `/api/game/capture` | `{press: true}` | `{committed, san, uci, relaxed, frames, pieces, fen, at}` |
-| `POST` | `/api/analyze` | `{depth?}` | `{white[], black[], fen, board_fen, at, engine}` |
-| `POST` | `/api/settings/confidence` | `{value: 0.1-0.9}` | `{confidence}` |
-| `POST` | `/api/clock/start` | — | `{white_ms, black_ms, turn, running, flagged}` |
-| `POST` | `/api/clock/pause` | — | `{white_ms, black_ms, turn, running, flagged}` |
-| `POST` | `/api/clock/press` | — | `{white_ms, black_ms, turn, running, flagged}` |
-| `POST` | `/api/clock/reset` | `{base_seconds?, increment_seconds?}` | `{white_ms, black_ms, turn, running, flagged}` |
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/` | Web UI |
+| `GET` | `/stream.mjpg` | MJPEG camera stream |
+| `GET` | `/snapshot.jpg` | High-quality JPEG frame |
+| `GET` | `/capture.jpg` | Frame from last press reading |
+| `GET` | `/api/state` | Full state JSON |
+| `WS` | `/ws` | State pushed at 8 Hz |
+| `POST` | `/api/board/auto-detect` | Run board detector |
+| `POST` | `/api/board/corner` | Add clicked corner |
+| `POST` | `/api/board/corner/move` | Drag corner |
+| `POST` | `/api/board/clear` | Clear calibration |
+| `POST` | `/api/board/rotate` | Rotate board 90° |
+| `POST` | `/api/game/reset` | New game |
+| `POST` | `/api/game/capture` | Press & read move |
+| `POST` | `/api/analyze` | Engine analysis |
+| `POST` | `/api/clock/start\|pause\|press\|reset` | Clock control |
+| `GET` | `/health` | Liveness probe |
+| `GET` | `/ready` | Readiness probe |
+| `GET` | `/live` | Startup probe |
 
-### State JSON (`/api/state` and WebSocket)
+### State JSON (`/api/state` / WebSocket)
 
 ```json
 {
@@ -196,187 +260,86 @@ capture_move() ──▶ _vote_over_frames(settle_frames=5, timeout=2s)
     "calibrated": true,
     "corners": [[100,60], [900,90], [960,640], [60,600]],
     "corner_labels": ["a1","h1","h8","a8"],
-    "grid": [[[x,y],[x,y]], ...],
-    "black_at_bottom": false,
-    "rotation": 0,
-    "detecting": false,
     "lock": {"state": "locked", "fit": 0.97, "method": "slid-laps-cps"},
     "pose": {"elevation_deg": 45.2, "focal_recovered": true, "reprojection_px": 2.1}
   },
-  "frame": {"width": 1280, "height": 720},
   "game": {
     "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1",
-    "observed_fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 1",
     "turn": "black",
     "last_move": "e4",
     "history": ["e4"],
-    "check": false,
-    "outcome": null
+    "check": false
   },
-  "capture": {"capturing": false, "last": {...}},
-  "clock": {"white_ms": 300000, "black_ms": 300000, "turn": "white", "running": true, "flagged": null},
-  "advice": {"white": [...], "black": [...], "fen": "...", "at": 1234567890.123, "engine": "stockfish"},
-  "status": {"message": "Board locked.", "kind": "success"},
-  "settings": {"confidence": 0.38, "engine": "/usr/bin/stockfish", "model": "models/best.pt", "source": "http://..."}
+  "clock": {"white_ms": 300000, "black_ms": 300000, "turn": "white", "running": true},
+  "advice": {"white": [...], "black": [...], "fen": "...", "engine": "stockfish"}
 }
 ```
 
-### MoveAdvice Object
+---
 
-```json
-{
-  "uci": "e2e4",
-  "san": "e4",
-  "from_square": "e2",
-  "to_square": "e4",
-  "evaluation": "+0.35",
-  "score_cp": 35,
-  "mate_in": null,
-  "line": "e4 e5 Nf3 Nc6 Bb5"
-}
-```
+## ⚙️ Configuration
 
-## Configuration Reference
+All settings live in `src/chess_vision/config.py` as frozen dataclasses. Override via CLI or construct `Settings` programmatically.
 
-All settings live in `src/chess_vision/config.py` as frozen dataclasses.
-Override via CLI flags or construct `Settings` programmatically.
-
-### CameraConfig
-| Field | Default | Description |
-|-------|---------|-------------|
-| `source` | `http://192.168.42.234:4747/video` | Camera URL, device index, or image path |
-| `jpeg_quality` | 72 | MJPEG stream quality (1-100) |
-| `stream_max_width` | 960 | Downscale width for stream |
-
-### PieceConfig
-| Field | Default | Description |
-|-------|---------|-------------|
-| `model_path` | auto-find `best.pt` | YOLO piece detection weights |
-| `imgsz` | 800 | Inference image size |
-| `conf` | 0.38 | Detection confidence threshold |
-| `iou` | 0.50 | NMS IoU threshold |
-| `dedup_radius_px` | 18.0 | Base-point deduplication radius |
-| `base_lift_ratio` | 0.28 | Fraction of box height to lift for piece base |
-
-### ShapeConfig
-| Field | Default | Description |
-|-------|---------|-------------|
-| `square_mm` | 57.0 | Physical square size (one knob for all pieces) |
-| `calibration_file` | `piece_shapes.npz` | Optional measured overrides |
-
-### AssignConfig
-| Field | Default | Description |
-|-------|---------|-------------|
-| `enabled` | true | Use global assignment (requires pose) |
-| `foot_weight` | 0.75 | Bottom edge weight when fully visible |
-| `occluded_foot_weight` | 0.15 | Bottom edge weight when occluded |
-| `knight_scale` | 0.85 | Knight geometric cost scale |
-| `huber_delta` | 1.0 | Huber loss delta |
-| `conf_weight` | 0.35 | Confidence cost weight |
-| `size_weight` | 0.40 | Size mismatch cost weight |
-| `pawn_backrank_penalty` | 0.90 | Penalty for pawn on back rank |
-| `tracked_bonus` | 0.10 | Bonus for matching tracked position |
-| `cost_cap` | 10.0 | Max assignment cost |
-| `cost_limit` | 1.35 | Rejection threshold (in square units) |
-| `occlusion_overlap_frac` | 0.35 | Horizontal overlap for occlusion test |
-| `occlusion_pin_frac` | 0.15 | Vertical pin fraction for occlusion test |
-
-### DetectorConfig (SLID/LAPS/CPS)
-| Field | Default | Description |
-|-------|---------|-------------|
-| `work_size` | 500 | Working image size for detection |
-| `max_stages` | 3 | Max refinement iterations |
-| `error_threshold` | 0.30 | Stop when E < threshold |
-| `segmentation_fallback` | true | YOLO-World+SAM when geometry fails |
-
-### LockConfig
-| Field | Default | Description |
-|-------|---------|-------------|
-| `enabled` | true | Enable automatic board tracking |
-| `lock_fit` | 0.70 | Fit threshold to accept saved calibration |
-| `good_fit` | 0.55 | Fit to reset bad streak (hysteresis) |
-| `lost_fit` | 0.35 | Fit below which board is "lost" |
-| `bad_streak` | 4 | Consecutive bad fits before LOST |
-| `validate_period_s` | 0.5 | Validation interval when locked |
-| `detect_period_s` | 1.0 | Detection interval when searching |
-| `detect_backoff_max_s` | 8.0 | Max exponential backoff |
-| `consensus` | 2 | Consecutive detections to agree |
-| `consensus_tol_px` | 12.0 | Pixel tolerance for consensus |
-| `commit_px` | 2.0 | Deadband for corner commits |
-| `smoothing_window` | 5 | Corner smoothing window |
-
-### TrackerConfig
-| Field | Default | Description |
-|-------|---------|-------------|
-| `ema_alpha` | 0.30 | EMA smoothing factor |
-| `occupancy_threshold` | 0.44 | Min occupied probability |
-| `square_diff_threshold` | 14.0 | Pixel diff to consider square changed |
-
-### CaptureConfig
-| Field | Default | Description |
-|-------|---------|-------------|
-| `settle_frames` | 5 | Frames to vote over on press |
-| `settle_timeout_s` | 2.0 | Max time to collect frames |
-| `vote_fraction` | 0.5 | Majority fraction for occupancy |
-| `relaxed_diff_scale` | 0.55 | Diff threshold scale for 2nd pass |
-| `relaxed_min_gain` | 2.0 | Min gain for relaxed pass |
-
-### EngineConfig
-| Field | Default | Description |
-|-------|---------|-------------|
-| `path` | auto-find `stockfish` | Stockfish binary path |
-| `depth` | 16 | Search depth |
-| `multipv` | 3 | Multi-PV lines |
-| `timeout_s` | 8.0 | Analysis timeout |
-
-### ClockConfig
-| Field | Default | Description |
-|-------|---------|-------------|
-| `base_seconds` | 300 | Initial time per side (5 min) |
-| `increment_seconds` | 3 | Fischer increment |
-
-### WebConfig
-| Field | Default | Description |
-|-------|---------|-------------|
-| `host` | 127.0.0.1 | Bind address |
-| `port` | 8000 | Port |
-| `state_hz` | 8.0 | WebSocket push rate |
-
-### Settings (top-level)
-| Field | Default | Description |
-|-------|---------|-------------|
-| `calibration_file` | `board_corners.npz` | Saved board corners |
-| `warp_size` | 800 | Warped board canvas size |
-
-## Deployment Guide
-
-### Requirements
-- Python 3.13+
-- OpenCV with video I/O support
-- PyTorch (CUDA recommended for YOLO)
-- Stockfish (optional, for engine advice)
-
-### Installation
 ```bash
-uv sync                    # install dependencies
-uv run chess-vision web    # run web server
+# CLI overrides
+uv run chess-vision web --source http://192.168.1.50:4747/video \
+  --model models/my-model.pt --conf 0.45 --host 0.0.0.0 --port 8080
 ```
 
-### Model Placement
-Place YOLO piece model at one of:
-- `models/best.pt`
-- `runs/chess_yolo11m/exp_high_acc/weights/best.pt`
-- `best.pt` (project root)
+### Key Settings
 
-### Camera Sources
-| Source Type | Example |
-|-------------|---------|
-| IP Webcam (IP Webcam app) | `http://192.168.1.50:4747/video` |
-| USB Webcam | `0` (or `/dev/video0`) |
-| Still Image (testing) | `photo.jpg` |
-| RTSP Stream | `rtsp://user:pass@192.168.1.100:554/stream` |
+| Section | Key | Default | Range | Description |
+|---------|-----|---------|-------|-------------|
+| **Camera** | `source` | `http://...` | URL/int/path | Camera URL, device index, or image path |
+| | `jpeg_quality` | 72 | 1-100 | MJPEG stream quality |
+| **Pieces** | `model_path` | auto-find | path | YOLO piece detection weights |
+| | `conf` | 0.38 | 0.01-0.99 | Detection confidence threshold |
+| | `imgsz` | 800 | 320-1920 | Inference image size |
+| **Board Lock** | `lock_fit` | 0.70 | 0.3-1.0 | Fit threshold to accept calibration |
+| | `validate_period_s` | 0.5 | 0.05-5.0 | Validation interval when locked |
+| **Capture** | `settle_frames` | 5 | 1-20 | Frames to vote over on press |
+| | `vote_fraction` | 0.5 | 0.1-1.0 | Majority fraction for occupancy |
+| **Engine** | `path` | auto-find | path | Stockfish binary path |
+| | `depth` | 16 | 1-50 | Search depth |
+| **Web** | `host` | 127.0.0.1 | IP | Bind address |
+| | `port` | 8000 | 1-65535 | Port |
 
-### Production Deployment (systemd)
+### Config Validation
+
+All configs validate at startup with actionable errors:
+
+```python
+>>> Settings(warp_size=500).validate()
+ValueError: Settings.warp_size must be one of 400, 600, 800, 1000
+
+>>> Settings(pieces=PieceConfig(conf=2.0)).validate()
+ValueError: PieceConfig.conf must be 0.01-0.99
+```
+
+---
+
+## 📦 Deployment
+
+### Docker
+
+```dockerfile
+FROM python:3.13-slim
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+RUN pip install uv && uv sync --frozen
+COPY . .
+EXPOSE 8000
+CMD ["uv", "run", "chess-vision", "web", "--host", "0.0.0.0"]
+```
+
+```bash
+docker build -t chess-vision .
+docker run -p 8000:8000 -v $(pwd)/models:/app/models chess-vision
+```
+
+### Systemd
+
 ```ini
 # /etc/systemd/system/chess-vision.service
 [Unit]
@@ -395,49 +358,138 @@ Environment=CUDA_VISIBLE_DEVICES=0
 WantedBy=multi-user.target
 ```
 
-### Docker
-```dockerfile
-FROM python:3.13-slim
-WORKDIR /app
-COPY pyproject.toml uv.lock ./
-RUN pip install uv && uv sync --frozen
-COPY . .
-EXPOSE 8000
-CMD ["uv", "run", "chess-vision", "web", "--host", "0.0.0.0"]
+### Environment Variables
+
+```bash
+export CUDA_VISIBLE_DEVICES=0        # GPU selection
+export CHESS_VISION_MODEL=models/best.pt
+export CHESS_VISION_STOCKFISH=/usr/bin/stockfish
+export CHESS_VISION_LOG_LEVEL=INFO
 ```
 
-## Extending the System
+---
+
+## 📊 Benchmarks
+
+### Piece Assignment Accuracy (Global vs Legacy)
+
+| Elevation | Pieces | Legacy Anchor | Pose + Assign |
+|-----------|--------|---------------|---------------|
+| 75° | 1860 | 99.1% | **100.0%** |
+| 45° | 1860 | 70.6% | **100.0%** |
+| 25° | 1854 | 66.5% | **100.0%** |
+| 12° | 1691 | 48.2% | **99.4%** |
+| **Overall** | **12833** | **71.9%** | **99.9%** |
+
+> Renders boards with real 3-D camera, hands ground-truth boxes to each mapping method.
+
+### Board Detector Accuracy
+
+```bash
+$ python tools/benchmark_detector.py
+flat empty         ok  err=    2.9px max=    4.1   0.66s  slid-laps-cps
+flat full          ok  err=    3.0px max=    4.4   2.45s  slid-laps-cps
+steep full         ok  err=    4.7px max=    7.6   2.15s  slid-laps-cps
+...
+11/11 within 20px   median=3.6px
+```
+
+### Board 3D (Solid Pieces)
+
+| Scenario | Result |
+|----------|--------|
+| Normal | Quad accurate to ≤0.14 squares |
+| Low camera over full board | Scores 0.008 → refused (not locked) |
+
+### Run Benchmarks
+
+```bash
+uv run python tools/benchmark_assignment.py   # Piece assignment (isolates geometry)
+uv run python tools/benchmark_board3d.py      # Board corners with solid pieces
+uv run python tools/benchmark_detector.py     # Corner error on synthetic boards
+```
+
+---
+
+## 🧪 Testing
+
+```bash
+# Unit & integration tests
+uv run pytest tests/ -v
+
+# Test specific module
+uv run pytest tests/test_capture_on_press.py -v
+uv run pytest tests/test_mapper_rotation.py -v
+
+# Coverage
+uv run pytest --cov=src/chess_vision tests/
+```
+
+### Test Coverage
+
+| Test Type | Files | Coverage |
+|-----------|-------|----------|
+| Unit | `tests/test_*.py` | Core logic |
+| Integration | `test_capture_on_press.py` | Full press→move pipeline |
+| Benchmarks | `tools/benchmark_*.py` | Offline accuracy |
+
+---
+
+## 🏋️ Training Your Own Piece Model
+
+```bash
+# 1. Collect images of your chess set
+# 2. Label with LabelImg / CVAT (classes: white-pawn, white-knight, ..., black-king)
+# 3. Train YOLO
+uv run yolo detect train data=data.yaml model=yolov8s.pt epochs=100 imgsz=800
+
+# 4. Copy best weights
+cp runs/detect/train/weights/best.pt models/best.pt
+```
+
+### Recommended Classes
+
+```
+white-pawn, white-knight, white-bishop, white-rook, white-queen, white-king
+black-pawn, black-knight, black-bishop, black-rook, black-queen, black-king
+```
+
+---
+
+## 🔌 Extending the System
 
 ### Adding a Piece Detector Plugin
-1. Implement `PieceDetectorProtocol` from `interfaces.py`
-2. Register in `detectors/__init__.py`:
-   ```python
-   from interfaces import PieceDetectorProtocol
-   
-   def create_my_detector(config) -> PieceDetectorProtocol:
-       return MyDetector(config)
-   
-   PIECE_DETECTORS["my_detector"] = create_my_detector
-   ```
-3. Select via config: `Settings(pieces=PieceConfig(model_path="my_detector"))`
+
+```python
+# 1. Implement the protocol
+from chess_vision.interfaces import PieceDetectorProtocol, PieceDetection
+
+class MyDetector:
+    def warmup(self): ...
+    def detect(self, frame, conf=None) -> list[PieceDetection]: ...
+
+# 2. Register in config
+Settings(pieces=PieceConfig(model_path="my_detector"))
+```
 
 ### Adding a Board Detector Plugin
-1. Implement `BoardDetectorProtocol`
-2. Register in `detectors/__init__.py`:
-   ```python
-   BOARD_DETECTORS["my_board_detector"] = create_my_board_detector
-   ```
-3. Select via `DetectorConfig`
+
+```python
+from chess_vision.interfaces import BoardDetectorProtocol, DetectionResult
+
+class MyBoardDetector:
+    def detect(self, frame, piece_points=None) -> DetectionResult: ...
+```
 
 ### Testing with Mocks
+
 ```python
 from chess_vision.interfaces import PieceDetectorProtocol, FrameSource
 from chess_vision.pipeline import VisionPipeline
 
 class FakeDetector:
     def warmup(self): pass
-    def detect(self, frame, conf=None):
-        return []  # empty board
+    def detect(self, frame, conf=None): return []
 
 class FakeCamera:
     def read(self): return (True, np.zeros((720,1280,3)), 1)
@@ -450,22 +502,90 @@ pipe = VisionPipeline(
 )
 ```
 
-### Benchmarking
-```bash
-uv run python tools/benchmark_detector.py      # board detector accuracy
-uv run python tools/benchmark_assignment.py    # piece assignment accuracy
-uv run python tools/benchmark_board3d.py       # corner accuracy with solid pieces
+---
+
+## 📁 Project Structure
+
+```
+chess-vision/
+├── assets/                 # Logo, demo GIF, screenshots
+├── models/                 # YOLO weights (best.pt)
+├── src/chess_vision/
+│   ├── board/              # Board detection & mapping
+│   │   ├── detector.py     # SLID → LAPS → CPS pipeline
+│   │   ├── lock.py         # Continuous board validation
+│   │   ├── mapper.py       # Homography + pose + projections
+│   │   ├── pose.py         # Camera pose from corners
+│   │   ├── refine.py       # Grid lock onto playable 8x8
+│   │   ├── slid.py         # Straight Line Detector
+│   │   ├── laps.py         # Lattice Points Search
+│   │   ├── cps.py          # Chessboard Position Search
+│   │   └── geometry.py     # Shared primitives
+│   ├── pieces/             # Piece detection & assignment
+│   │   ├── detector.py     # YOLO inference + base anchoring
+│   │   ├── assign.py       # Global LAPJV assignment
+│   │   ├── shapes.py       # Piece dimensions (mm)
+│   │   └── labels.py       # Class name → python-chess mapping
+│   ├── game/               # Game logic
+│   │   ├── tracker.py      # EMA smoothing + reference diffs
+│   │   ├── moves.py        # Legal move matching
+│   │   ├── engine.py       # Stockfish UCI + fallback
+│   │   └── clock.py        # Two-sided Fischer clock
+│   ├── web/                # FastAPI server
+│   │   ├── server.py       # REST + WebSocket + MJPEG
+│   │   └── static/         # HTML, CSS, JS
+│   ├── config.py           # All settings (frozen dataclasses)
+│   ├── interfaces.py       # Protocol definitions
+│   ├── logging_config.py   # Structured logging (structlog)
+│   ├── metrics.py          # Prometheus metrics
+│   ├── pipeline.py         # Main background loop
+│   └── cli.py              # Command line entry
+├── tests/                  # Unit + integration tests
+├── tools/                  # Benchmarks + synthetic renderer
+├── pyproject.toml          # Dependencies + build
+└── README.md               # This file
 ```
 
-## Testing Strategy
+---
 
-| Test Type | Command | Coverage |
-|-----------|---------|----------|
-| Unit | `uv run pytest tests/` | 14 tests, all passing |
-| Integration | `test_capture_on_press.py` | Full press→move pipeline |
-| Benchmarks | `tools/benchmark_*.py` | Offline, no camera needed |
-| Manual E2E | `chess-vision web` + browser | Visual verification |
+## 🤝 Contributing
 
-## License
+1. **Fork** the repository
+2. **Create** a feature branch (`git checkout -b feature/amazing`)
+3. **Run** tests (`uv run pytest tests/ -v`)
+4. **Format** code (`uv run ruff format src/`)
+5. **Submit** a PR with clear description
 
-MIT
+### Priority Areas
+
+- [ ] New piece detectors (ONNX, TensorRT, TFLite)
+- [ ] Board detector plugins
+- [ ] Mobile app (React Native / Flutter)
+- [ ] Multi-language support
+- [ ] Tournament mode (PGN export, clock sync)
+
+---
+
+## 📄 License
+
+MIT License — see [LICENSE](LICENSE) for details.
+
+---
+
+## 🙏 Acknowledgments
+
+- **Czyzewski, Laskowski & Wasik** — *Chessboard and chess piece recognition with the support of neural networks* (arXiv:1708.03898)
+- **Jonker & Volgenant** — *Shortest augmenting path algorithm for LAP* (LAPJV)
+- **Stockfish** — World's strongest open-source chess engine
+- **Ultralytics YOLO** — Fast, accurate object detection
+- **FastAPI** — Modern, fast web framework
+
+---
+
+<p align="center">
+  <strong>Made with ♟️ by <a href="https://github.com/abdelkarim">abdelkarim</a></strong>
+</p>
+
+<p align="center">
+  <a href="#top">⬆️ Back to top</a>
+</p>

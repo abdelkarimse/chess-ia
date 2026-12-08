@@ -13,8 +13,11 @@ dependencies = [
     "numpy>=2.5.4",
     "onnxruntime-gpu>=1.31.1",
     "opencv-python>=5.0.0.93",
+    "prometheus-client>=0.26.0",
     "python-chess>=1.999",
     "python-multipart>=0.0.9",
+    "slowapi>=0.1.10",
+    "structlog>=26.1.0",
     "ultralytics>=8.4.210",
     "uvicorn[standard]>=0.32",
 ]

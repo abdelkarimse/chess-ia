@@ -44,6 +44,36 @@ from .interfaces import (
     ClockProtocol,
     BoardLockProtocol,
 )
+from .logging_config import get_logger, configure_logging
+from .metrics import (
+    init_metrics,
+    FRAMES_PROCESSED,
+    PIPELINE_FPS,
+    FRAME_PROCESSING_LATENCY,
+    DETECTIONS_COUNT,
+    PIECES_TRACKED,
+    BOARD_LOCK_STATE,
+    BOARD_FIT_SCORE,
+    BOARD_RELOCK_TOTAL,
+    CAPTURE_ATTEMPTS,
+    CAPTURE_FRAMES_USED,
+    CAPTURE_LATENCY,
+    CAPTURE_RELAXED,
+    TRACKER_STABLE_SQUARES,
+    ENGINE_ANALYSIS_LATENCY,
+    ENGINE_DEPTH,
+    ENGINE_MULTIPV,
+    ENGINE_AVAILABLE,
+    CAMERA_FRAMES_READ,
+    CAMERA_READ_ERRORS,
+    CAMERA_FPS,
+    set_lock_state,
+    record_capture,
+    record_engine_analysis,
+)
+
+configure_logging()
+log = get_logger(__name__)
 
 def consolidate_votes(
     votes: dict[int, list[tuple[int, bool, float]]],
@@ -111,6 +141,7 @@ class VisionPipeline:
         autostart: bool = True,
     ):
         self.settings = settings or Settings()
+        self.settings.validate()
 
         self.piece_detector = piece_detector or PieceDetector(self.settings.pieces)
         self.board_detector = board_detector or ChessboardDetector(self.settings.detector)
@@ -133,6 +164,9 @@ class VisionPipeline:
         self.conf_threshold = self.settings.pieces.conf
         message, kind = STATUS[self.lock.state]
         self.status = PipelineStatus(message, kind)
+
+        init_metrics()
+        log.info("pipeline_initialized", warp_size=self.settings.warp_size, camera_source=self.settings.camera.source)
 
         self._camera = camera
         self._lock = threading.RLock()
@@ -201,6 +235,8 @@ class VisionPipeline:
     def _on_lock_state(self, state) -> None:
         message, kind = STATUS[state]
         self._set_status(message, kind)
+        set_lock_state(state.value)
+        log.info("board_lock_state_changed", state=state.value, fit=self.lock.fit, method=self.lock.method)
 
     def stop(self) -> None:
         self._running = False
@@ -222,6 +258,7 @@ class VisionPipeline:
                 continue
             last_seq = seq
 
+            frame_start = time.perf_counter()
             now = time.perf_counter()
 
             with self._lock:
@@ -230,6 +267,15 @@ class VisionPipeline:
                 instant = 1.0 / max(now - previous, 1e-6)
                 self._fps = instant if self._fps <= 0 else 0.85 * self._fps + 0.15 * instant
                 self._frame_index += 1
+
+            FRAMES_PROCESSED.inc()
+            PIPELINE_FPS.set(self._fps)
+            FRAME_PROCESSING_LATENCY.observe(time.perf_counter() - frame_start)
+            DETECTIONS_COUNT.set(len(self._detections))
+            PIECES_TRACKED.set(len(self._observed))
+            CAMERA_FRAMES_READ.inc()
+            CAMERA_FPS.set(self._fps)
+
             previous = now
 
     def _observations_legacy(self, detections: list) -> dict[int, tuple]:

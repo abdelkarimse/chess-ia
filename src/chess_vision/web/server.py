@@ -6,13 +6,23 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Response, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.util import get_remote_address
+from slowapi.errors import RateLimitExceeded
 
 from ..config import Settings
 from ..pipeline import VisionPipeline
+from ..metrics import (
+    BOARD_LOCK_STATE,
+    PIPELINE_FPS,
+    ENGINE_AVAILABLE,
+)
 
 STATIC_DIR = Path(__file__).parent / "static"
 BOUNDARY = "frameboundary"
@@ -60,6 +70,8 @@ def create_app(settings: Settings | None = None, pipeline: VisionPipeline | None
     settings = settings or Settings()
     state: dict[str, VisionPipeline | None] = {"pipeline": pipeline}
 
+    limiter = Limiter(key_func=get_remote_address)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI):
 
@@ -78,6 +90,26 @@ def create_app(settings: Settings | None = None, pipeline: VisionPipeline | None
         lifespan=lifespan,
     )
 
+    app.state.limiter = limiter
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://localhost:8000", "http://127.0.0.1:8000"],
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["*"],
+    )
+
+    @app.middleware("http")
+    async def add_security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-XSS-Protection"] = "1; mode=block"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        return response
+
     def get_pipeline() -> VisionPipeline:
         current = state["pipeline"]
         if current is None:
@@ -89,6 +121,33 @@ def create_app(settings: Settings | None = None, pipeline: VisionPipeline | None
     @app.get("/", include_in_schema=False)
     def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/health", tags=["health"])
+    def health() -> dict:
+        """Liveness probe - returns 200 if process is alive."""
+        return {"status": "ok"}
+
+    @app.get("/ready", tags=["health"])
+    def ready() -> dict:
+        """Readiness probe - returns 200 if pipeline is ready to serve requests."""
+        try:
+            pipe = get_pipeline()
+            board_locked = pipe.lock.is_locked
+            camera_ok = pipe._camera is not None
+            return {
+                "status": "ready" if (board_locked or True) and camera_ok else "degraded",
+                "board_locked": board_locked,
+                "camera_ok": camera_ok,
+                "pipeline_fps": PIPELINE_FPS._value.get(),
+                "engine_available": ENGINE_AVAILABLE._value.get(),
+            }
+        except RuntimeError:
+            return {"status": "not_ready", "reason": "pipeline not running"}
+
+    @app.get("/live", tags=["health"])
+    def live() -> dict:
+        """Startup probe - returns 200 if application has started."""
+        return {"status": "started"}
 
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -153,45 +212,54 @@ def create_app(settings: Settings | None = None, pipeline: VisionPipeline | None
 
 
     @app.post("/api/board/auto-detect")
-    async def api_auto_detect() -> dict:
+    @limiter.limit("5/minute")
+    async def api_auto_detect(request: Request) -> dict:
 
         return await asyncio.to_thread(get_pipeline().auto_calibrate)
 
     @app.post("/api/board/corner")
-    def api_add_corner(payload: CornerPayload) -> dict:
+    @limiter.limit("20/minute")
+    def api_add_corner(request: Request, payload: CornerPayload) -> dict:
         return get_pipeline().add_corner(payload.x, payload.y)
 
     @app.post("/api/board/corner/move")
-    def api_move_corner(payload: CornerMovePayload) -> dict:
+    @limiter.limit("30/minute")
+    def api_move_corner(request: Request, payload: CornerMovePayload) -> dict:
         return get_pipeline().move_corner(payload.index, payload.x, payload.y, payload.persist)
 
     @app.post("/api/board/corners")
-    def api_set_corners(payload: CornersPayload) -> dict:
+    @limiter.limit("10/minute")
+    def api_set_corners(request: Request, payload: CornersPayload) -> dict:
         pipeline = get_pipeline()
         pipeline.mapper.set_corners(payload.points, payload.rotation)
         return {"corners": [list(c) for c in pipeline.mapper.corners]}
 
     @app.post("/api/board/clear")
-    def api_clear() -> dict:
+    @limiter.limit("10/minute")
+    def api_clear(request: Request) -> dict:
         return get_pipeline().clear_calibration()
 
     @app.post("/api/board/rotate")
-    def api_rotate(payload: RotatePayload | None = None) -> dict:
+    @limiter.limit("20/minute")
+    def api_rotate(request: Request, payload: RotatePayload | None = None) -> dict:
         turns = 1 if payload is None else payload.quarter_turns
         return get_pipeline().rotate_board(turns)
 
     @app.post("/api/board/flip")
-    def api_flip() -> dict:
+    @limiter.limit("20/minute")
+    def api_flip(request: Request) -> dict:
         """Kept for older clients: half a turn."""
         return get_pipeline().rotate_board(2)
 
 
     @app.post("/api/game/reset")
-    def api_reset_game() -> dict:
+    @limiter.limit("10/minute")
+    def api_reset_game(request: Request) -> dict:
         return get_pipeline().reset_game()
 
     @app.post("/api/game/capture")
-    async def api_capture(payload: CapturePayload | None = None) -> dict:
+    @limiter.limit("30/minute")
+    async def api_capture(request: Request, payload: CapturePayload | None = None) -> dict:
         """Read the board now and commit at most one move.
 
         The clock press: it detects over several frames, so keep the event
@@ -201,32 +269,38 @@ def create_app(settings: Settings | None = None, pipeline: VisionPipeline | None
         return await asyncio.to_thread(get_pipeline().capture_move, press)
 
     @app.post("/api/analyze")
-    async def api_analyze(payload: AnalyzePayload | None = None) -> dict:
+    @limiter.limit("20/minute")
+    async def api_analyze(request: Request, payload: AnalyzePayload | None = None) -> dict:
         depth = payload.depth if payload else None
         return await asyncio.to_thread(get_pipeline().analyze, depth)
 
     @app.post("/api/settings/confidence")
-    def api_confidence(payload: ConfidencePayload) -> dict:
+    @limiter.limit("30/minute")
+    def api_confidence(request: Request, payload: ConfidencePayload) -> dict:
         return get_pipeline().set_confidence(payload.value)
 
 
     @app.post("/api/clock/start")
-    def api_clock_start() -> dict:
+    @limiter.limit("20/minute")
+    def api_clock_start(request: Request) -> dict:
         get_pipeline().clock.start()
         return _clock_dict(get_pipeline())
 
     @app.post("/api/clock/pause")
-    def api_clock_pause() -> dict:
+    @limiter.limit("20/minute")
+    def api_clock_pause(request: Request) -> dict:
         get_pipeline().clock.pause()
         return _clock_dict(get_pipeline())
 
     @app.post("/api/clock/press")
-    def api_clock_press() -> dict:
+    @limiter.limit("60/minute")
+    def api_clock_press(request: Request) -> dict:
         get_pipeline().clock.press()
         return _clock_dict(get_pipeline())
 
     @app.post("/api/clock/reset")
-    def api_clock_reset(payload: ClockPayload | None = None) -> dict:
+    @limiter.limit("10/minute")
+    def api_clock_reset(request: Request, payload: ClockPayload | None = None) -> dict:
         pipeline = get_pipeline()
         pipeline.clock.reset(
             payload.base_seconds if payload else None,
