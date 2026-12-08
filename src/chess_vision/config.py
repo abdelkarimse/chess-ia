@@ -191,6 +191,31 @@ class TrackerConfig:
 
 
 @dataclass(frozen=True)
+class CaptureConfig:
+    """Reading a move from one deliberate press.
+
+    The board is tracked continuously; the game is not. A press is how a real
+    game is already punctuated, and reading only then means no hand ever has
+    to be out of shot at the right millisecond.
+    """
+    # How many fresh frames the detector votes over when a press asks for a
+    # reading. One frame is a coin toss on motion blur; five is ~0.3s.
+    settle_frames: int = 5
+    settle_timeout_s: float = 2.0
+    # A square counts as occupied when it was seen in this fraction of them.
+    vote_fraction: float = 0.5
+    # Between presses the detector only has to run often enough to keep the
+    # Detected pane honest. 0 stops it entirely: the camera then shows live
+    # video and the position only changes when asked. The board lock is
+    # unaffected either way -- that keeps watching, at its own cost.
+    idle_detect_hz: float = 2.0
+    # A press that reports nothing is worse than one that says "low
+    # confidence", so a failed reading gets one looser second attempt.
+    relaxed_diff_scale: float = 0.55
+    relaxed_min_gain: float = 2.0
+
+
+@dataclass(frozen=True)
 class EngineConfig:
     path: str | None = field(default_factory=find_stockfish)
     depth: int = 16
@@ -222,6 +247,7 @@ class Settings:
     detector: DetectorConfig = field(default_factory=DetectorConfig)
     lock: LockConfig = field(default_factory=LockConfig)
     tracker: TrackerConfig = field(default_factory=TrackerConfig)
+    capture: CaptureConfig = field(default_factory=CaptureConfig)
     engine: EngineConfig = field(default_factory=EngineConfig)
     clock: ClockConfig = field(default_factory=ClockConfig)
     web: WebConfig = field(default_factory=WebConfig)

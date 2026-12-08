@@ -23,6 +23,8 @@ const state = {
   pointer: null,
   connected: false,
   adviceStale: false,    // engine looked at a position the canvas no longer shows
+  flashUntil: 0,         // shutter overlay on the camera, after a press read
+  pressBusy: false,      // a press-read is in flight from this page
 };
 
 /* ------------------------------------------------------------ networking */
@@ -143,6 +145,16 @@ function drawCamera() {
     ctx.fillStyle = '#7cc2ff';
     ctx.fillText(label, point.x + radius + 4 * scale, point.y - radius * 0.4);
   });
+
+  // The press is the whole move input, so it gets a visible acknowledgement:
+  // this frame is the one that was read.
+  const remaining = state.flashUntil - performance.now();
+  if (remaining > 0) {
+    ctx.save();
+    ctx.fillStyle = `rgba(255, 255, 255, ${(remaining / 420) * 0.35})`;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.restore();
+  }
 
   if (state.mode === 'picking' && state.pointer) {
     ctx.save();
@@ -350,6 +362,12 @@ const audio = {
   tickSecond: null,
 };
 
+/** When the last press-read landed, so the shutter fires once per reading. */
+function captureAt(snapshot) {
+  const last = snapshot.capture && snapshot.capture.last;
+  return last ? last.at : null;
+}
+
 /** Half-moves since the start, read off the FEN -- a counter the server already keeps. */
 function plyOf(fen) {
   const parts = String(fen || '').split(' ');
@@ -419,6 +437,15 @@ function fireCues(snapshot) {
     }
   });
 
+  // A press-read is one snapshot-to-snapshot change like any other. The move
+  // it commits already sounded above, so the shutter only ever reports *that
+  // the board was read* -- including when it read nothing.
+  const readAt = captureAt(snapshot);
+  if (readAt && readAt !== captureAt(previous)) {
+    state.flashUntil = performance.now() + 420;
+    if (!moved) Sound.play('shutter');
+  }
+
   const at = snapshot.advice && snapshot.advice.at;
   if (at && at !== (previous.advice && previous.advice.at)) Sound.play('analysis');
 
@@ -464,6 +491,11 @@ function render() {
   });
   $('btn-clock').textContent = clock.running ? 'Pause clock' : 'Start clock';
 
+  const reading = state.pressBusy || Boolean(snapshot.capture && snapshot.capture.capturing);
+  const press = $('btn-press');
+  press.textContent = reading ? 'Reading…' : 'Press & read';
+  press.disabled = reading;
+
   renderAdvice('white', 'adv-white');
   renderAdvice('black', 'adv-black');
   renderEvalBar();
@@ -476,6 +508,12 @@ function render() {
   if (snapshot.game.last_move) meta.push(`last: ${snapshot.game.last_move}`);
   if (snapshot.game.check) meta.push('check');
   if (snapshot.game.outcome) meta.push(`result ${snapshot.game.outcome}`);
+  const last = snapshot.capture && snapshot.capture.last;
+  if (last) {
+    meta.push(last.committed
+      ? `read ${last.san}${last.relaxed ? '?' : ''} from ${last.frames} frames`
+      : `read nothing (${last.reason})`);
+  }
   meta.push(`conf ${snapshot.settings.confidence.toFixed(2)}`);
   $('status-meta').textContent = meta.join(' · ');
 
@@ -587,7 +625,20 @@ function wireButtons() {
     const running = state.snapshot && state.snapshot.clock.running;
     post(running ? '/api/clock/pause' : '/api/clock/start');
   });
-  $('btn-press').addEventListener('click', () => post('/api/clock/press'));
+  // Pressing the clock is also what reads the board, which is the whole
+  // point -- the player never aims the camera, they just press as they would
+  // on a real chess clock.
+  $('btn-press').addEventListener('click', async () => {
+    state.pressBusy = true;
+    render();
+    try {
+      await post('/api/game/capture', { press: true });
+    } finally {
+      state.pressBusy = false;
+      render();
+    }
+  });
+
   $('btn-clock-reset').addEventListener('click', () => post('/api/clock/reset', {}));
 
   $('btn-analyze').addEventListener('click', async (event) => {
@@ -603,10 +654,6 @@ function wireButtons() {
   });
 
   $('btn-newgame').addEventListener('click', () => post('/api/game/reset'));
-
-  $('auto-move').addEventListener('change', (event) =>
-    post('/api/game/auto-move', { enabled: event.target.checked })
-  );
 
   const conf = $('conf');
   conf.addEventListener('input', () => {
@@ -641,6 +688,7 @@ function wireButtons() {
     if (event.key === 'f') $('btn-flip').click();
     if (event.key === 'c') $('btn-pick').click();
     if (event.key === 'm') Sound.toggle();
+    if (event.key === 'p') $('btn-press').click();
   });
 }
 

@@ -41,13 +41,15 @@ class ConfidencePayload(BaseModel):
     value: float = Field(ge=0.1, le=0.9)
 
 
-class TogglePayload(BaseModel):
-    enabled: bool
-
-
 class ClockPayload(BaseModel):
     base_seconds: int | None = Field(default=None, ge=10, le=10800)
     increment_seconds: int | None = Field(default=None, ge=0, le=180)
+
+
+class CapturePayload(BaseModel):
+    # A press is normally both "I have moved" and "your turn"; `press: false`
+    # asks only for the reading, which is what a retry wants.
+    press: bool = True
 
 
 class AnalyzePayload(BaseModel):
@@ -117,6 +119,13 @@ def create_app(settings: Settings | None = None, pipeline: VisionPipeline | None
             frames(), media_type=f"multipart/x-mixed-replace; boundary={BOUNDARY}"
         )
 
+    @app.get("/capture.jpg", include_in_schema=False)
+    def capture_image():
+        payload = get_pipeline().capture_jpeg()
+        if payload is None:
+            return {"error": "nothing captured yet"}
+        return StreamingResponse(iter([payload]), media_type="image/jpeg")
+
     @app.get("/snapshot.jpg", include_in_schema=False)
     def snapshot_image():
         payload = get_pipeline().jpeg(quality=92)
@@ -181,9 +190,15 @@ def create_app(settings: Settings | None = None, pipeline: VisionPipeline | None
     def api_reset_game() -> dict:
         return get_pipeline().reset_game()
 
-    @app.post("/api/game/auto-move")
-    def api_auto_move(payload: TogglePayload) -> dict:
-        return get_pipeline().set_auto_move_detection(payload.enabled)
+    @app.post("/api/game/capture")
+    async def api_capture(payload: CapturePayload | None = None) -> dict:
+        """Read the board now and commit at most one move.
+
+        The clock press: it detects over several frames, so keep the event
+        loop free.
+        """
+        press = payload.press if payload else True
+        return await asyncio.to_thread(get_pipeline().capture_move, press)
 
     @app.post("/api/analyze")
     async def api_analyze(payload: AnalyzePayload | None = None) -> dict:

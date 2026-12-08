@@ -3,7 +3,10 @@
 Point a camera at a real chessboard and get a live, playable read of the
 position: the board locates itself and keeps checking it is still right, the
 pieces are recognised and placed from any angle, the game is followed move by
-move, and an engine says what each side should play. No clicking.
+move, and an engine says what each side should play.
+
+The board is watched continuously. The *game* is not: a move is read when you
+press the clock, and only then — see *Reading on a press*.
 
 One pipeline, one front-end: a browser interface.
 
@@ -24,8 +27,9 @@ chess-vision detect photo.jpg --out marked.jpg
 │ ┌ BLACK  4:21 ┬ WHITE 5:02 ┐ │  White  e4   +0.35                  │
 │ └─────────────┴────────────┘ │  Black  e5   +0.41                  │
 │ [Auto-detect][Corners][Flip] │  [Analyze position][New game]       │
+│ [Start clock][Press & read]  │                                     │
 └──────────────────────────────┴─────────────────────────────────────┘
-  New game.                                              conf 0.38
+  Read on press: e4.                       read e4 from 5 frames · conf 0.38
 ```
 
 A white, two-pane layout.
@@ -42,6 +46,9 @@ A corner can be dragged at any time. The calibration is saved to
 `board_corners.npz`, and on the next run it is **checked against the camera
 before it is trusted** rather than assumed still valid.
 
+*Press & read* is both halves of a clock press: it stops your clock and reads
+the move you just made — see *Reading on a press*.
+
 **Right — Simulation.** A flat 8×8 canvas showing either the position the
 camera currently sees (*Detected*) or the game the tracker has been following
 (*Game*), with an evaluation bar, the best move for each side drawn as an arrow,
@@ -49,13 +56,13 @@ the principal variation, and the FEN. Arrows are drawn only while the canvas is
 showing the exact position the engine analysed.
 
 Keyboard: `space` analyse, `a` auto-detect, `c` pick corners, `f` rotate,
-`m` mute.
+`p` press the clock, `m` mute.
 
 **Sound.** The websocket carries state rather than events, so every cue is a
 transition between two consecutive snapshots: a piece landing, a capture,
-castling, check, a clock press, one tick a second through the last ten, a
-single warning at thirty, a flag, the board locking on, the engine answering,
-and a failure. Opening the page is silent — the first snapshot only seeds the
+castling, check, a clock press, a shutter when a press reads the board, one
+tick a second through the last ten, a single warning at thirty, a flag, the
+board locking on, the engine answering, and a failure. Opening the page is silent — the first snapshot only seeds the
 comparison, it never replays the game so far.
 
 Nothing is loaded from disk: each cue is synthesised in the browser
@@ -93,15 +100,71 @@ lost      -> "Board moved -- re-locking..."   (grid still drawn, moves paused)
 manual    -> you placed the corners; nothing automatic touches them
 ```
 
-Two safety properties are worth naming. **Move following is gated on `locked`**,
-so a bumped camera can no longer inject a phantom move — `lost` keeps drawing
-the grid, because a hand crossing the board must not blank the UI, but it stops
-committing moves. And **the lock never deletes `board_corners.npz`**; only your
+Two safety properties are worth naming. **Reading a move is gated on
+`locked`**, so a bumped camera can no longer inject a phantom move — `lost`
+keeps drawing the grid, because a hand crossing the board must not blank the
+UI, but a press made while it is unsure is refused and says so. And **the lock never deletes `board_corners.npz`**; only your
 own Clear button does.
 
 Corner updates go through a 2 px deadband. Moving the mapper rebuilds the warp,
 which invalidates the tracker's reference image — a stream of sub-pixel
 corrections would keep resetting it and move detection would quietly stop.
+
+Between presses that reference is carried across the rebuild rather than
+re-seeded (`tracker.reset()` would otherwise clear it along with the EMA). It
+is the only record of where the pieces started; a couple of pixels out of
+register costs some diff noise, and having none at all costs the signal
+outright.
+
+## Reading on a press
+
+Following the board every frame is the harder problem, and it fails in the
+least recoverable way. A hand resting in the wrong place for a second, or two
+pieces touched before either is let go, and the tracker commits a move nobody
+played — and from then on every real move is matched against a position the
+game is no longer in. That is why there is no continuous mode here any more.
+
+Instead the game borrows the punctuation it already has. The player moves a
+piece and presses the clock, and **that press is the moment the camera is
+believed**. Nothing follows the board in between, so nothing can drift in
+between. One button, `p`, or the *Press & read* control:
+
+```
+you move a piece  ->  [Press & read]  ->  clock passes over, move appears
+```
+
+The board itself is still watched continuously — `board/lock.py` validates the
+quad twice a second and re-detects when it slips, exactly as before. It is the
+*game* that is only read on demand, so the piece detector runs between presses
+at `idle_detect_hz` (2 Hz, purely to keep the *Detected* pane honest) instead
+of on every frame. Set it to 0 and the detector runs only when you press.
+
+Four gates still apply: the board must be calibrated, the lock must say
+`locked` or `manual`, the move must be legal, and it must explain the pixels
+that changed. What the press buys is that it can afford to be careful,
+because it happens twice a minute instead of thirty times a second:
+
+* **It votes over several frames.** `settle_frames` (5) fresh frames are each
+  detected and assigned, and a square counts as occupied only if most of them
+  said so. The agreement is then folded into the confidence — a piece seen in
+  three frames of five arrives at 60% of its detector confidence, so it is
+  already demoted in the move matcher, the king tiebreak and the engine's
+  position without any of them needing a new threshold.
+* **It reads the board as it is at the press**, pulling frames straight from
+  the camera rather than taking whatever the loop last looked at.
+* **It tries twice.** A press that reports nothing at all is worse than one
+  that reports a doubt, so a failed reading gets one looser attempt
+  (`relaxed_diff_scale`, `relaxed_min_gain`) and is reported as *low
+  confidence* rather than as success.
+* **It does not pass the clock on a failure.** The clock follows the game, so
+  passing it over a move that was not read would leave the two disagreeing
+  about whose turn it is. Nothing read means nothing changes: press again.
+* **It keeps the evidence.** `GET /capture.jpg` is the exact frame the last
+  press was read from, boxes and grid included, which is how a misread gets
+  diagnosed rather than argued about.
+
+The "before" half of the comparison is free: the reference image is taken the
+instant a move commits, which is the same moment the next turn starts.
 
 ## Where a piece is standing
 
@@ -262,7 +325,7 @@ src/chess_vision/
     shapes.py          how big the pieces actually are, in millimetres
     labels.py          model class names -> python-chess pieces
   game/
-    tracker.py         EMA smoothing of per-square observations
+    tracker.py         EMA smoothing, and the reference image a press reads against
     moves.py           legal-move matching, repairing a position vision can see
     engine.py          Stockfish via UCI, with a material-count fallback
     clock.py           two-sided clock with increment
@@ -271,6 +334,7 @@ src/chess_vision/
     static/            index.html, style.css, app.js
 tests/
   test_mapper_rotation.py     the 4-way rotation table, pinned
+  test_capture_on_press.py    one press, one reading, one move
 tools/
   _scene.py                   synthetic boards with a real 3-D camera
   benchmark_detector.py
@@ -279,9 +343,10 @@ tools/
 ```
 
 `VisionPipeline` is the only object either front-end talks to. It runs one
-thread: grab a frame, detect pieces, map them to squares, smooth, follow the
-game, render the annotated frame. Everything else reads `pipeline.snapshot()`,
-which is already JSON-shaped.
+thread: grab a frame, detect pieces (at `idle_detect_hz`), map them to
+squares, smooth, render the annotated frame. Committing a move is not part of
+that loop — `capture_move()` does it, from the clock press. Everything else
+reads `pipeline.snapshot()`, which is already JSON-shaped.
 
 ## Running it
 
@@ -307,12 +372,14 @@ or override the common ones on the command line (`--source`, `--model`,
 | `GET` | `/` | the interface |
 | `GET` | `/stream.mjpg` | annotated camera stream |
 | `GET` | `/snapshot.jpg` | one high-quality frame |
+| `GET` | `/capture.jpg` | the frame the last press was read from |
 | `GET` | `/api/state` | full state as JSON |
 | `WS` | `/ws` | the same, pushed at 8 Hz |
 | `POST` | `/api/board/auto-detect` | run the detector on the current frame |
 | `POST` | `/api/board/corner` · `/corner/move` · `/corners` · `/clear` · `/rotate` | calibration |
 | `POST` | `/api/analyze` | engine advice for both sides |
-| `POST` | `/api/game/reset` · `/auto-move` | game control |
+| `POST` | `/api/game/reset` | new game |
+| `POST` | `/api/game/capture` | read the board now, commit at most one move |
 | `POST` | `/api/clock/start` · `/pause` · `/press` · `/reset` | clock |
 | `POST` | `/api/settings/confidence` | detection threshold |
 

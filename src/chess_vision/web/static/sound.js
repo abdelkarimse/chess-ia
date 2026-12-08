@@ -131,6 +131,12 @@ const Sound = (() => {
       clack(ctx, { frequency: 2400, gain: 0.35, q: 3.0, decay: 0.035 });
     },
 
+    /** The camera read the board: a shutter, so two clicks very close together. */
+    shutter(ctx) {
+      clack(ctx, { frequency: 1800, gain: 0.3, q: 2.6, decay: 0.03 });
+      clack(ctx, { at: 0.055, frequency: 1200, gain: 0.26, q: 2.0, decay: 0.045 });
+    },
+
     /** One second gone while the clock is low. */
     tick(ctx) {
       clack(ctx, { frequency: 3000, gain: 0.16, q: 4.0, decay: 0.025 });

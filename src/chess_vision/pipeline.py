@@ -3,9 +3,14 @@
 The web front-end drives this object and nothing else. It owns the camera, the
 detectors, the tracked game and the clock, and it exposes a plain-dictionary
 snapshot that a JSON API can serialise directly.
+
+The board is tracked continuously -- found, validated and re-locked on its own
+thread -- but the *game* is not. A move is only ever read when the player
+presses the clock: see `capture_move`.
 """
 from __future__ import annotations
 
+import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -29,7 +34,48 @@ from .pieces import PieceDetector
 from .pieces.assign import assign_squares
 from .pieces.shapes import load_calibrated, shapes_in_squares
 
-HOLD_SECONDS = 0.95
+def consolidate_votes(
+    votes: dict[int, list[tuple[int, bool, float]]],
+    frames: int,
+    vote_fraction: float = 0.5,
+) -> dict[int, tuple[int, bool, float]]:
+    """Fuse several frames' observations into one reading of the board.
+
+    A square is occupied only if most of the frames said so, and its colour
+    and piece type are then whatever those frames agreed on by confidence --
+    one blurred frame cannot rename a bishop on its own. Agreement is folded
+    back into the confidence, the same trick `_observations_from` uses for
+    geometric plausibility, so a square seen in three frames of five is
+    already demoted everywhere downstream rather than needing its own
+    threshold.
+
+    Ties break toward the higher piece type and toward White, which matters
+    only for determinism: a square that close is being thrown away by the
+    confidence anyway.
+    """
+    if frames <= 0:
+        return {}
+    needed = max(1, math.ceil(frames * vote_fraction))
+
+    reading: dict[int, tuple[int, bool, float]] = {}
+    for square, seen in votes.items():
+        if len(seen) < needed:
+            continue
+
+        by_color: dict[bool, float] = {}
+        for _, color, conf in seen:
+            by_color[color] = by_color.get(color, 0.0) + conf
+        color = max(by_color.items(), key=lambda kv: (kv[1], kv[0]))[0]
+
+        agreeing = [o for o in seen if o[1] == color]
+        by_type: dict[int, float] = {}
+        for piece_type, _, conf in agreeing:
+            by_type[piece_type] = by_type.get(piece_type, 0.0) + conf
+        piece_type = max(by_type.items(), key=lambda kv: (kv[1], kv[0]))[0]
+
+        mean_conf = sum(o[2] for o in agreeing) / len(agreeing)
+        reading[square] = (piece_type, color, mean_conf * len(seen) / frames)
+    return reading
 
 
 @dataclass
@@ -62,7 +108,6 @@ class VisionPipeline:
             load_calibrated(self.settings.shapes.calibration_file),
         )
         self.conf_threshold = self.settings.pieces.conf
-        self.auto_move_detection = True
         message, kind = STATUS[self.lock.state]
         self.status = PipelineStatus(message, kind)
 
@@ -79,12 +124,14 @@ class VisionPipeline:
         self._observed: dict[int, tuple] = {}
         self._fps = 0.0
         self._frame_index = 0
-        self._candidate_move: chess.Move | None = None
-        self._candidate_since = 0.0
         self._last_move_san: str | None = None
         self._move_history: list[str] = []
         self._advice: dict = {"white": [], "black": [], "fen": None, "at": None}
         self._assignments: list = []
+        self._capturing = False
+        self._last_capture: dict | None = None
+        self._capture_jpeg: bytes | None = None
+        self._last_detect_at = 0.0
 
         self.piece_detector.warmup()
         if autostart:
@@ -117,10 +164,16 @@ class VisionPipeline:
                 if rotation is not None and rotation != self.mapper.rotation:
                     self.mapper.set_corners(self.mapper.corners, rotation)
                     self.mapper.ensure_pose(frame.shape[:2], self.piece_shapes)
+            # The reference is the "before" half of a move nobody has pressed
+            # for yet -- which, between presses, is always. `tracker.reset()`
+            # clears it along with the EMA, so carry it across by hand: a
+            # reference a couple of pixels out of register costs some diff
+            # noise, and having none at all costs the signal entirely.
+            reference = self.tracker.reference_gray
             self.tracker.reset()
-            # Never wipe the reference mid-move: that is what move detection
-            # is comparing against, and losing it drops the move.
-            if self._candidate_move is None:
+            if reference is not None:
+                self.tracker.reference_gray = reference
+            else:
                 self.tracker.capture_reference(self.mapper.warp_board(frame))
 
     def _on_lock_state(self, state) -> None:
@@ -147,17 +200,38 @@ class VisionPipeline:
                 continue
             last_seq = seq
 
-            detections = self.piece_detector.detect(frame, conf=self.conf_threshold)
+            started = time.perf_counter()
+            detections = (
+                self.piece_detector.detect(frame, conf=self.conf_threshold)
+                if self._should_detect(started) else None
+            )
             now = time.perf_counter()
 
             with self._lock:
                 self._frame = frame
-                self._detections = detections
+                if detections is not None:
+                    self._detections = detections
+                    self._last_detect_at = now
                 self._ingest(frame, detections)
                 instant = 1.0 / max(now - previous, 1e-6)
                 self._fps = instant if self._fps <= 0 else 0.85 * self._fps + 0.15 * instant
                 self._frame_index += 1
             previous = now
+
+    def _should_detect(self, now: float) -> bool:
+        """Whether this frame is worth running the detector on.
+
+        The reading that counts happens on the press, so between presses the
+        detector only has to run often enough to keep the Detected pane
+        honest. At `idle_detect_hz` zero it does not run at all: the camera
+        shows live video and the position changes only when asked.
+        """
+        if self._capturing:
+            return False        # the press is already detecting, on its own frames
+        hz = self.settings.capture.idle_detect_hz
+        if hz <= 0:
+            return False
+        return now - self._last_detect_at >= 1.0 / hz
 
     def _observations_legacy(self, detections: list) -> dict[int, tuple]:
         """Plane-only fallback: one lifted point per box, most confident wins."""
@@ -197,56 +271,181 @@ class VisionPipeline:
         self._assignments = assignments
         return observations
 
-    def _ingest(self, frame: np.ndarray, detections: list) -> None:
-        """Runs under the lock: map detections to squares, smooth, follow the game."""
-        self.mapper.ensure_pose(frame.shape[:2], self.piece_shapes)
-        frame_observations = self._observations_from(detections)
+    def _ingest(self, frame: np.ndarray, detections: list | None) -> None:
+        """Runs under the lock: map detections to squares, smooth, follow the game.
 
+        `detections` is None on a frame the detector skipped -- most of them,
+        between presses. The warp and the overlay still refresh, but nothing
+        is fed to the tracker: a frame nobody looked at is not evidence that
+        the board emptied.
+        """
+        self.mapper.ensure_pose(frame.shape[:2], self.piece_shapes)
         warped = self.mapper.warp_board(frame)
         self._warped = warped
         if self.mapper.is_calibrated and self.tracker.reference_gray is None:
             self.tracker.capture_reference(warped)
 
-        self.tracker.update(frame_observations, self.board)
-        stable = self.tracker.stable_squares()
-        self._observed = stable if len(stable) >= len(frame_observations) else frame_observations
+        if detections is not None:
+            frame_observations = self._observations_from(detections)
+            self.tracker.update(frame_observations, self.board)
+            stable = self.tracker.stable_squares()
+            self._observed = (
+                stable if len(stable) >= len(frame_observations) else frame_observations
+            )
 
-        # A bumped camera must not be able to inject a phantom move: while
-        # the lock is unsure, keep showing the grid but stop following.
-        if self.auto_move_detection and self.mapper.is_calibrated and self.lock.is_locked:
-            self._follow_game(warped)
+        # The last boxes, not this frame's: a skipped frame must not blink the
+        # overlay off.
+        self._annotated = self._render(frame, self._detections)
 
-        self._annotated = self._render(frame, detections)
+    def _commit_move(
+        self, move: chess.Move, warped: np.ndarray | None, press: bool = True
+    ) -> str:
+        """Push a move the camera is sure about and pass the clock over.
 
-    def _follow_game(self, warped: np.ndarray | None) -> None:
-        diffs = self.tracker.square_differences(warped, self.mapper._grid_cell)
-        move = match_best_legal_move(
-            self.board, self._observed, diffs,
-            diff_threshold=self.settings.tracker.square_diff_threshold,
-        )
-        now = time.monotonic()
-        if move is None:
-            self._candidate_move = None
-            return
-
-        if move != self._candidate_move:
-            self._candidate_move, self._candidate_since = move, now
-            return
-
-        if now - self._candidate_since >= HOLD_SECONDS:
-            san = self.board.san(move)
-            self.board.push(move)
-            self._move_history.append(san)
-            self._last_move_san = san
-            self._candidate_move = None
-            self.tracker.capture_reference(warped)
+        Runs under the lock. The caller owns the status line, because what it
+        should say depends on how the move was read.
+        """
+        san = self.board.san(move)
+        self.board.push(move)
+        self._move_history.append(san)
+        self._last_move_san = san
+        # This frame is the next move's "before" picture.
+        self.tracker.capture_reference(warped)
+        if press:
             # Only pass the clock over when it is actually ticking: a chrono the
             # user stopped stays stopped until they press again.
             if self.clock.snapshot().running:
                 self.clock.press(self.board.turn)
             else:
                 self.clock.set_turn(self.board.turn)
-            self._set_status(f"Move played: {san}", "success")
+        return san
+
+    # ------------------------------------------------------- reading on a press
+    def capture_move(self, press: bool = True) -> dict:
+        """Read the board once, now, and commit at most one move.
+
+        The only way a move ever enters the game. The player moves a piece and
+        presses the clock, and *that* is the moment the camera is believed:
+        nothing has to be timed against a hand leaving the frame, and nothing
+        can drift between moves, because nothing is following between moves.
+
+        A press is a deliberate act, so it can afford what a frame loop could
+        not: several frames voted together, and -- when the first pass reads
+        nothing -- one looser second attempt, reported as such rather than
+        silently.
+        """
+        config = self.settings.capture
+        if not self.mapper.is_calibrated:
+            return self._capture_failed("no calibration", "Board is not calibrated yet.")
+        if not self.lock.is_locked:
+            return self._capture_failed("board not locked", "Board is not locked -- not reading.")
+
+        self._capturing = True
+        try:
+            observed, frame, detections, frames = self._vote_over_frames(
+                config.settle_frames, config.settle_timeout_s, config.vote_fraction
+            )
+        finally:
+            self._capturing = False
+
+        if frame is None:
+            return self._capture_failed("no frame", "No camera frame to read.")
+
+        threshold = self.settings.tracker.square_diff_threshold
+        with self._lock:
+            warped = self.mapper.warp_board(frame)
+            diffs = self.tracker.square_differences(warped, self.mapper._grid_cell)
+
+            move = match_best_legal_move(
+                self.board, observed, diffs, diff_threshold=threshold
+            )
+            relaxed = False
+            if move is None:
+                move = match_best_legal_move(
+                    self.board, observed, diffs,
+                    diff_threshold=threshold * config.relaxed_diff_scale,
+                    min_gain=config.relaxed_min_gain,
+                )
+                relaxed = move is not None
+
+            # Whatever the outcome, the pane and the saved image show what the
+            # press actually saw -- that is how a misread gets diagnosed.
+            self._detections = detections
+            self._observed = observed
+            self._capture_jpeg = self._encode(self._render(frame, detections))
+
+            if move is None:
+                result = {
+                    "committed": False,
+                    "reason": "no move read",
+                    "frames": frames,
+                    "pieces": len(observed),
+                    "at": time.time(),
+                }
+                self._last_capture = result
+                self._set_status(
+                    "Nothing read from that press -- move a piece, or press again.", "warning"
+                )
+                return result
+
+            san = self._commit_move(move, warped, press=press)
+            result = {
+                "committed": True,
+                "san": san,
+                "uci": move.uci(),
+                "relaxed": relaxed,
+                "frames": frames,
+                "pieces": len(observed),
+                "fen": self.board.fen(),
+                "at": time.time(),
+            }
+            self._last_capture = result
+
+        self._set_status(
+            f"Read on press: {san}" + (" (low confidence)" if relaxed else ""),
+            "warning" if relaxed else "success",
+        )
+        return result
+
+    def _capture_failed(self, reason: str, message: str) -> dict:
+        result = {"committed": False, "reason": reason, "at": time.time()}
+        with self._lock:
+            self._last_capture = result
+        self._set_status(message, "warning")
+        return result
+
+    def _vote_over_frames(
+        self, wanted: int, timeout_s: float, vote_fraction: float
+    ) -> tuple[dict[int, tuple], np.ndarray | None, list, int]:
+        """Detect over several *fresh* frames and keep what most of them saw.
+
+        The frames are pulled straight from the camera rather than from the
+        loop, so a press reads the board as it is at the press and not
+        whatever the loop last happened to look at.
+        """
+        votes: dict[int, list[tuple]] = {}
+        frame: np.ndarray | None = None
+        detections: list = []
+        seen = 0
+        last_seq = -1
+        deadline = time.monotonic() + max(timeout_s, 0.1)
+
+        while seen < max(wanted, 1) and time.monotonic() < deadline:
+            ok, candidate, seq = self._camera.read()
+            if not ok or candidate is None or seq == last_seq:
+                time.sleep(0.004)
+                continue
+            last_seq, seen = seq, seen + 1
+
+            detections = self.piece_detector.detect(candidate, conf=self.conf_threshold)
+            frame = candidate
+            with self._lock:
+                self.mapper.ensure_pose(candidate.shape[:2], self.piece_shapes)
+                observations = self._observations_from(detections)
+            for square, observation in observations.items():
+                votes.setdefault(square, []).append(observation)
+
+        return consolidate_votes(votes, seen, vote_fraction), frame, detections, seen
 
     # ---------------------------------------------------------------- drawing
     def _render(self, frame: np.ndarray, detections: list) -> np.ndarray:
@@ -269,13 +468,9 @@ class VisionPipeline:
     def frame_index(self) -> int:
         return self._frame_index
 
-    def jpeg(self, quality: int | None = None) -> bytes | None:
-        with self._lock:
-            canvas = self._annotated if self._annotated is not None else self._frame
-            if canvas is None:
-                return None
-            canvas = canvas.copy()
-
+    def _encode(self, canvas: np.ndarray | None, quality: int | None = None) -> bytes | None:
+        if canvas is None:
+            return None
         max_width = self.settings.camera.stream_max_width
         if canvas.shape[1] > max_width:
             scale = max_width / canvas.shape[1]
@@ -284,6 +479,17 @@ class VisionPipeline:
         quality = quality or self.settings.camera.jpeg_quality
         ok, buffer = cv2.imencode(".jpg", canvas, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
         return buffer.tobytes() if ok else None
+
+    def jpeg(self, quality: int | None = None) -> bytes | None:
+        with self._lock:
+            canvas = self._annotated if self._annotated is not None else self._frame
+            canvas = None if canvas is None else canvas.copy()
+        return self._encode(canvas, quality)
+
+    def capture_jpeg(self) -> bytes | None:
+        """The frame the last press was read from, boxes and grid included."""
+        with self._lock:
+            return self._capture_jpeg
 
     def observed_fen(self) -> str:
         with self._lock:
@@ -339,7 +545,10 @@ class VisionPipeline:
                     "outcome": (
                         self.board.outcome().result() if self.board.outcome() else None
                     ),
-                    "auto_move_detection": self.auto_move_detection,
+                },
+                "capture": {
+                    "capturing": self._capturing,
+                    "last": self._last_capture,
                 },
                 "clock": {
                     "white_ms": clock.white_ms,
@@ -466,7 +675,7 @@ class VisionPipeline:
             self.tracker.capture_reference(self._warped)
             self._move_history.clear()
             self._last_move_san = None
-            self._candidate_move = None
+            self._last_capture = None
         self.clock.reset()
         self._set_status("New game.", "success")
         return {"fen": self.board.fen()}
@@ -474,10 +683,6 @@ class VisionPipeline:
     def set_confidence(self, value: float) -> dict:
         self.conf_threshold = float(min(0.90, max(0.10, value)))
         return {"confidence": self.conf_threshold}
-
-    def set_auto_move_detection(self, enabled: bool) -> dict:
-        self.auto_move_detection = bool(enabled)
-        return {"auto_move_detection": self.auto_move_detection}
 
     def analyze(self, depth: int | None = None) -> dict:
         """Ask the engine what each side should play in the position on camera."""
