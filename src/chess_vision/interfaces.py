@@ -64,15 +64,6 @@ class LockSnapshot:
 
 
 @dataclass(frozen=True)
-class ClockSnapshot:
-    white_ms: int
-    black_ms: int
-    turn: str
-    running: bool
-    flagged: str | None
-
-
-@dataclass(frozen=True)
 class MoveAdvice:
     uci: str
     san: str
@@ -251,38 +242,6 @@ class EngineProtocol(Protocol):
 
     def close(self) -> None:
         """Shutdown engine."""
-        ...
-
-
-class ClockProtocol(Protocol):
-    """Two-sided chess clock with Fischer increment."""
-
-    def reset(
-        self,
-        base_seconds: int | None = None,
-        increment_seconds: int | None = None
-    ) -> None:
-        """Reset clock to initial state."""
-        ...
-
-    def start(self) -> None:
-        """Start the clock."""
-        ...
-
-    def pause(self) -> None:
-        """Pause the clock."""
-        ...
-
-    def press(self, side: bool | None = None) -> None:
-        """Press clock: end current turn, add increment, switch sides."""
-        ...
-
-    def set_turn(self, side: bool) -> None:
-        """Set whose turn it is without pressing."""
-        ...
-
-    def snapshot(self) -> ClockSnapshot:
-        """Get current clock state."""
         ...
 
 

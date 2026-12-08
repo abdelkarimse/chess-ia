@@ -14,6 +14,7 @@ two stages is normally enough, exactly as the paper reports.
 """
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -63,6 +64,10 @@ class ChessboardDetector:
         self.laps = LatticePointDetector(self.config.laps)
         self.cps = ChessboardPositionSearch(self.config.cps)
         self._segmenter: BoardSegmenter | None = None
+        # slid/laps/cps/_segmenter carry per-run state, and OpenCV segfaults if two
+        # threads are inside them at once. The board-lock thread and the auto-detect
+        # request both call detect() on this one instance.
+        self._detect_lock = threading.Lock()
 
 
     def _run_stage(self, image: np.ndarray):
@@ -100,6 +105,12 @@ class ChessboardDetector:
 
 
     def detect(
+        self, frame_bgr: np.ndarray, piece_points: list | None = None
+    ) -> DetectionResult:
+        with self._detect_lock:
+            return self._detect(frame_bgr, piece_points)
+
+    def _detect(
         self, frame_bgr: np.ndarray, piece_points: list | None = None
     ) -> DetectionResult:
         started = time.perf_counter()

@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import asdict, dataclass
 
 import chess
 import chess.engine
 
 from ..config import EngineConfig
+from ..logging_config import get_logger
+
+log = get_logger(__name__)
 
 
 @dataclass
@@ -31,6 +35,14 @@ class EngineAdvisor:
         self._engine: chess.engine.SimpleEngine | None = None
         self._lock = threading.Lock()
         self._broken = False
+        if self.config.path:
+            log.info("engine_configured", path=self.config.path, depth=self.config.depth,
+                     multipv=self.config.multipv)
+        else:
+            log.warning(
+                "engine_not_found",
+                hint="no stockfish binary on PATH -- advice falls back to material counting",
+            )
 
     @property
     def path(self) -> str | None:
@@ -46,8 +58,12 @@ class EngineAdvisor:
         try:
             self._engine = chess.engine.SimpleEngine.popen_uci(self.config.path)
         except Exception as exc:
-            print(f"[engine] could not start {self.config.path}: {exc}")
+            # The one failure that silently turns every answer into a guess,
+            # so it is logged loudly rather than printed into the void.
+            log.error("engine_start_failed", path=self.config.path, error=str(exc))
             self._broken = True
+        else:
+            log.info("engine_started", path=self.config.path)
         return self._engine
 
 
@@ -57,12 +73,36 @@ class EngineAdvisor:
         with self._lock:
             engine = self._ensure_engine()
             if engine is not None:
+                wanted = depth or self.config.depth
+                started = time.perf_counter()
                 try:
-                    return self._analyse(engine, board, depth or self.config.depth)
+                    advice = self._analyse(engine, board, wanted)
                 except Exception as exc:
-                    print(f"[engine] analysis failed, falling back: {exc}")
+                    log.error("engine_analysis_failed", error=str(exc), depth=wanted)
                     self._shutdown_locked()
-        return self._heuristic(board)
+                else:
+                    best = advice[0] if advice else None
+                    log.info(
+                        "engine_analysed",
+                        source="stockfish",
+                        elapsed_ms=round((time.perf_counter() - started) * 1000),
+                        depth=wanted,
+                        moves=len(advice),
+                        best=None if best is None else best.san,
+                        evaluation=None if best is None else best.evaluation,
+                        fen=board.board_fen(),
+                    )
+                    return advice
+
+        fallback = self._heuristic(board)
+        best = fallback[0] if fallback else None
+        log.warning(
+            "engine_fallback_used",
+            source="heuristic",
+            reason="stockfish unavailable" if not self.available else "analysis failed",
+            best=None if best is None else best.san,
+        )
+        return fallback
 
     def _analyse(
         self, engine: chess.engine.SimpleEngine, board: chess.Board, depth: int

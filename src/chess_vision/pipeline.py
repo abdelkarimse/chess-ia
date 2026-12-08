@@ -1,12 +1,12 @@
 """The vision pipeline: one background loop, one observable state.
 
 The web front-end drives this object and nothing else. It owns the camera, the
-detectors, the tracked game and the clock, and it exposes a plain-dictionary
+detectors and the tracked game, and it exposes a plain-dictionary
 snapshot that a JSON API can serialise directly.
 
 The board is tracked continuously -- found, validated and re-locked on its own
 thread -- but the *game* is not. A move is only ever read when the player
-presses the clock: see `capture_move`.
+asks for a reading: see `capture_move`.
 """
 from __future__ import annotations
 
@@ -27,11 +27,11 @@ from .interfaces import FrameSource
 from .config import Settings
 from .game import (
     BoardStateTracker,
-    ChessClock,
     EngineAdvisor,
     build_board_from_detections,
     match_best_legal_move,
 )
+from .game.robot import ArmDriver, ArmStep, SimulatedArm
 from .pieces import PieceDetector
 from .pieces.assign import assign_squares
 from .pieces.shapes import load_calibrated, shapes_in_squares
@@ -41,7 +41,6 @@ from .interfaces import (
     BoardMapperProtocol,
     TrackerProtocol,
     EngineProtocol,
-    ClockProtocol,
     BoardLockProtocol,
 )
 from .logging_config import get_logger, configure_logging
@@ -74,6 +73,15 @@ from .metrics import (
 
 configure_logging()
 log = get_logger(__name__)
+
+# Fewer pieces than this on camera is a half-read board, not a position, and
+# analysing it only produces advice about pieces that are not there.
+MIN_PIECES_TO_ANALYSE = 4
+
+# The robot is always the black pieces: the human opens, the arm answers. Fixing
+# the side keeps the board orientation, the arm's reach and the opening move all
+# settled in advance instead of depending on a toggle.
+ROBOT_COLOR = chess.BLACK
 
 def consolidate_votes(
     votes: dict[int, list[tuple[int, bool, float]]],
@@ -136,7 +144,6 @@ class VisionPipeline:
         board_mapper: BoardMapperProtocol | None = None,
         tracker: TrackerProtocol | None = None,
         engine: EngineProtocol | None = None,
-        clock: ClockProtocol | None = None,
         board_lock: BoardLockProtocol | None = None,
         autostart: bool = True,
     ):
@@ -154,7 +161,9 @@ class VisionPipeline:
             on_commit=self._on_board_moved, on_state=self._on_lock_state,
         )
         self.engine = engine or EngineAdvisor(self.settings.engine)
-        self.clock = clock or ChessClock(self.settings.clock)
+        self.arm: ArmDriver = SimulatedArm()
+        self.robot_enabled = True
+        self._robot_last: dict | None = None
         self.board = chess.Board()
 
         self.piece_shapes = shapes_in_squares(
@@ -166,6 +175,9 @@ class VisionPipeline:
         self.status = PipelineStatus(message, kind)
 
         init_metrics()
+        # Otherwise the gauge sits at 0 until the first analysis, and /ready
+        # reports a working engine as missing for the whole idle period.
+        ENGINE_AVAILABLE.set(1 if self.engine.available else 0)
         log.info("pipeline_initialized", warp_size=self.settings.warp_size, camera_source=self.settings.camera.source)
 
         self._camera = camera
@@ -173,6 +185,7 @@ class VisionPipeline:
         self._thread: threading.Thread | None = None
         self._running = False
         self._detecting = False
+        self._last_detect_at = 0.0
 
         self._frame: np.ndarray | None = None
         self._annotated: np.ndarray | None = None
@@ -180,6 +193,7 @@ class VisionPipeline:
         self._detections: list = []
         self._observed: dict[int, tuple] = {}
         self._fps = 0.0
+        self._frame_gap = 0.0
         self._frame_index = 0
         self._last_move_san: str | None = None
         self._move_history: list[str] = []
@@ -187,6 +201,7 @@ class VisionPipeline:
         self._assignments: list = []
         self._capturing = False
         self._last_capture: dict | None = None
+        self._analysis_thread: threading.Thread | None = None
         self._capture_jpeg: bytes | None = None
 
         self.piece_detector.warmup()
@@ -202,7 +217,36 @@ class VisionPipeline:
         self._running = True
         self._thread = threading.Thread(target=self._loop, name="pipeline", daemon=True)
         self._thread.start()
+        self._analysis_thread = threading.Thread(
+            target=self._analysis_loop, name="analysis", daemon=True
+        )
+        self._analysis_thread.start()
         self.lock.start(self._latest_frame)
+
+    def _analysis_loop(self) -> None:
+        """Re-read the engine whenever the position on camera changes.
+
+        On its own thread because a search takes about as long as a second of
+        video, and neither the frame loop nor the request handling it may wait
+        for one. Keyed on the detected placement, so a still board is analysed
+        once however many frames go by.
+        """
+        analysed: str | None = None
+        while self._running:
+            time.sleep(self.settings.capture.analysis_poll_s)
+            with self._lock:
+                observed = dict(self._observed)
+            if len(observed) < MIN_PIECES_TO_ANALYSE:
+                continue
+            placement = build_board_from_detections(observed, chess.WHITE).board_fen()
+            if placement == analysed:
+                continue
+            try:
+                self.analyze()
+            except Exception:
+                log.exception("analysis_failed")
+                continue
+            analysed = placement
 
     def _latest_frame(self):
         with self._lock:
@@ -259,13 +303,24 @@ class VisionPipeline:
             last_seq = seq
 
             frame_start = time.perf_counter()
+            detections = (
+                self.piece_detector.detect(frame, conf=self.conf_threshold)
+                if self._should_detect(frame_start) else None
+            )
             now = time.perf_counter()
 
             with self._lock:
                 self._frame = frame
-                self._ingest(frame, None)
-                instant = 1.0 / max(now - previous, 1e-6)
-                self._fps = instant if self._fps <= 0 else 0.85 * self._fps + 0.15 * instant
+                if detections is not None:
+                    self._detections = detections
+                    self._last_detect_at = now
+                self._ingest(frame, detections)
+                # Smooth the interval, not the rate. Frames arrive in bursts,
+                # and averaging 1/dt lets the near-zero gaps inside a burst
+                # dominate -- the old form read 109 fps on a 9 fps camera.
+                gap = max(now - previous, 1e-6)
+                self._frame_gap = gap if self._frame_gap <= 0 else 0.85 * self._frame_gap + 0.15 * gap
+                self._fps = 1.0 / self._frame_gap
                 self._frame_index += 1
 
             FRAMES_PROCESSED.inc()
@@ -277,6 +332,21 @@ class VisionPipeline:
             CAMERA_FPS.set(self._fps)
 
             previous = now
+
+    def _should_detect(self, now: float) -> bool:
+        """Whether this frame is worth running the detector on.
+
+        The reading that counts still happens on the press; between presses
+        the detector only has to run often enough to keep the Detected pane
+        honest. At `idle_detect_hz` zero it does not run at all, and the pane
+        then only changes when asked.
+        """
+        if self._capturing:
+            return False        # the press is already detecting, on its own frames
+        hz = self.settings.capture.idle_detect_hz
+        if hz <= 0:
+            return False
+        return now - self._last_detect_at >= 1.0 / hz
 
     def _observations_legacy(self, detections: list) -> dict[int, tuple]:
         """Plane-only fallback: one lifted point per box, most confident wins."""
@@ -342,10 +412,8 @@ class VisionPipeline:
 
         self._annotated = self._render(frame, self._detections)
 
-    def _commit_move(
-        self, move: chess.Move, warped: np.ndarray | None, press: bool = True
-    ) -> str:
-        """Push a move the camera is sure about and pass the clock over.
+    def _commit_move(self, move: chess.Move, warped: np.ndarray | None) -> str:
+        """Push a move the camera is sure about.
 
         Runs under the lock. The caller owns the status line, because what it
         should say depends on how the move was read.
@@ -354,23 +422,15 @@ class VisionPipeline:
         self.board.push(move)
         self._move_history.append(san)
         self._last_move_san = san
-
         self.tracker.capture_reference(warped)
-        if press:
-
-
-            if self.clock.snapshot().running:
-                self.clock.press(self.board.turn)
-            else:
-                self.clock.set_turn(self.board.turn)
         return san
 
 
-    def capture_move(self, press: bool = True) -> dict:
+    def capture_move(self) -> dict:
         """Read the board once, now, and commit at most one move.
 
         The only way a move ever enters the game. The player moves a piece and
-        presses the clock, and *that* is the moment the camera is believed:
+        asks for a reading, and *that* is the moment the camera is believed:
         nothing has to be timed against a hand leaving the frame, and nothing
         can drift between moves, because nothing is following between moves.
 
@@ -429,11 +489,11 @@ class VisionPipeline:
                 }
                 self._last_capture = result
                 self._set_status(
-                    "Nothing read from that press -- move a piece, or press again.", "warning"
+                    "Nothing read -- move a piece, or read again.", "warning"
                 )
                 return result
 
-            san = self._commit_move(move, warped, press=press)
+            san = self._commit_move(move, warped)
             result = {
                 "committed": True,
                 "san": san,
@@ -450,7 +510,70 @@ class VisionPipeline:
             f"Read on press: {san}" + (" (low confidence)" if relaxed else ""),
             "warning" if relaxed else "success",
         )
+
+        reply = self.play_robot_reply()
+        if reply is not None:
+            result["robot"] = reply
         return result
+
+    def set_robot(self, enabled: bool) -> dict:
+        """Switch the black-piece robot on or off."""
+        with self._lock:
+            self.robot_enabled = enabled
+            self._robot_last = None
+        if not enabled:
+            self._set_status("Robot off -- both sides are yours.", "success")
+            return self.robot_state()
+        self._set_status(f"Robot plays black via {self.arm.name} arm.", "success")
+        self.play_robot_reply()
+        return self.robot_state()
+
+    def robot_state(self) -> dict:
+        with self._lock:
+            return {
+                "enabled": self.robot_enabled,
+                "color": "black",
+                "driver": self.arm.name,
+                "last": self._robot_last,
+            }
+
+    def play_robot_reply(self) -> dict | None:
+        """Answer as the robot, if the engine owns the side to move.
+
+        Deliberately outside the pipeline lock while the engine thinks: a
+        search can run for seconds and the frame loop must not stall behind
+        it. The position is re-checked afterwards, because a press can land
+        in the meantime and would make the chosen move stale.
+        """
+        with self._lock:
+            if not self.robot_enabled or self.board.turn != ROBOT_COLOR:
+                return None
+            if self.board.is_game_over():
+                return None
+            before = self.board.copy()
+
+        advice = self.engine.top_moves(before)
+        if not advice:
+            return None
+        move = chess.Move.from_uci(advice[0].uci)
+
+        with self._lock:
+            if self.board.fen() != before.fen() or move not in self.board.legal_moves:
+                return None
+            steps = self.arm.play(move, self.board)
+            san = self._commit_move(move, self._warped)
+            record = {
+                "san": san,
+                "uci": move.uci(),
+                "evaluation": advice[0].evaluation,
+                "driver": self.arm.name,
+                "steps": [step.describe() for step in steps],
+                "at": time.time(),
+            }
+            self._robot_last = record
+
+        self._set_status(f"Robot played {san}.", "success")
+        return record
 
     def _capture_failed(self, reason: str, message: str) -> dict:
         result = {"committed": False, "reason": reason, "at": time.time()}
@@ -545,7 +668,6 @@ class VisionPipeline:
         with self._lock:
             observed = dict(self._observed)
             frame_shape = None if self._frame is None else self._frame.shape[:2]
-            clock = self.clock.snapshot()
             state = {
                 "fps": round(self._fps, 1),
                 "frame_index": self._frame_index,
@@ -595,12 +717,11 @@ class VisionPipeline:
                     "capturing": self._capturing,
                     "last": self._last_capture,
                 },
-                "clock": {
-                    "white_ms": clock.white_ms,
-                    "black_ms": clock.black_ms,
-                    "turn": clock.turn,
-                    "running": clock.running,
-                    "flagged": clock.flagged,
+                "robot": {
+                    "enabled": self.robot_enabled,
+                    "color": "black",
+                    "driver": self.arm.name,
+                    "last": self._robot_last,
                 },
                 "advice": self._advice,
                 "status": {
@@ -721,8 +842,9 @@ class VisionPipeline:
             self._move_history.clear()
             self._last_move_san = None
             self._last_capture = None
-        self.clock.reset()
+            self._robot_last = None
         self._set_status("New game.", "success")
+        self.play_robot_reply()
         return {"fen": self.board.fen()}
 
     def set_confidence(self, value: float) -> dict:
@@ -735,7 +857,7 @@ class VisionPipeline:
             observed = dict(self._observed)
             tracked = self.board.copy()
 
-        if len(observed) >= 4:
+        if len(observed) >= MIN_PIECES_TO_ANALYSE:
             white_board = build_board_from_detections(observed, chess.WHITE)
             black_board = build_board_from_detections(observed, chess.BLACK)
         else:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -38,6 +39,10 @@ class CornerMovePayload(CornerPayload):
     persist: bool = True
 
 
+class RobotPayload(BaseModel):
+    enabled: bool
+
+
 class RotatePayload(BaseModel):
     quarter_turns: int = Field(default=1, ge=1, le=3)
 
@@ -49,17 +54,6 @@ class CornersPayload(BaseModel):
 
 class ConfidencePayload(BaseModel):
     value: float = Field(ge=0.1, le=0.9)
-
-
-class ClockPayload(BaseModel):
-    base_seconds: int | None = Field(default=None, ge=10, le=10800)
-    increment_seconds: int | None = Field(default=None, ge=0, le=180)
-
-
-class CapturePayload(BaseModel):
-
-
-    press: bool = True
 
 
 class AnalyzePayload(BaseModel):
@@ -222,6 +216,16 @@ def create_app(settings: Settings | None = None, pipeline: VisionPipeline | None
 
         return await asyncio.to_thread(get_pipeline().auto_calibrate)
 
+    @app.post("/api/robot")
+    @limiter.limit("20/minute")
+    async def api_set_robot(request: Request, payload: RobotPayload) -> dict:
+        """Switch the black-piece robot on or off.
+
+        Off the event loop: the engine may search for seconds if switching it
+        on means replying straight away.
+        """
+        return await asyncio.to_thread(get_pipeline().set_robot, payload.enabled)
+
     @app.post("/api/board/corner")
     @limiter.limit("20/minute")
     def api_add_corner(request: Request, payload: CornerPayload) -> dict:
@@ -264,14 +268,12 @@ def create_app(settings: Settings | None = None, pipeline: VisionPipeline | None
 
     @app.post("/api/game/capture")
     @limiter.limit("30/minute")
-    async def api_capture(request: Request, payload: CapturePayload | None = None) -> dict:
+    async def api_capture(request: Request) -> dict:
         """Read the board now and commit at most one move.
 
-        The clock press: it detects over several frames, so keep the event
-        loop free.
+        Off the event loop: it detects over several frames.
         """
-        press = payload.press if payload else True
-        return await asyncio.to_thread(get_pipeline().capture_move, press)
+        return await asyncio.to_thread(get_pipeline().capture_move)
 
     @app.post("/api/analyze")
     @limiter.limit("20/minute")
@@ -285,43 +287,6 @@ def create_app(settings: Settings | None = None, pipeline: VisionPipeline | None
         return get_pipeline().set_confidence(payload.value)
 
 
-    @app.post("/api/clock/start")
-    @limiter.limit("20/minute")
-    def api_clock_start(request: Request) -> dict:
-        get_pipeline().clock.start()
-        return _clock_dict(get_pipeline())
-
-    @app.post("/api/clock/pause")
-    @limiter.limit("20/minute")
-    def api_clock_pause(request: Request) -> dict:
-        get_pipeline().clock.pause()
-        return _clock_dict(get_pipeline())
-
-    @app.post("/api/clock/press")
-    @limiter.limit("60/minute")
-    def api_clock_press(request: Request) -> dict:
-        get_pipeline().clock.press()
-        return _clock_dict(get_pipeline())
-
-    @app.post("/api/clock/reset")
-    @limiter.limit("10/minute")
-    def api_clock_reset(request: Request, payload: ClockPayload | None = None) -> dict:
-        pipeline = get_pipeline()
-        pipeline.clock.reset(
-            payload.base_seconds if payload else None,
-            payload.increment_seconds if payload else None,
-        )
-        return _clock_dict(pipeline)
-
-    def _clock_dict(pipeline: VisionPipeline) -> dict:
-        snap = pipeline.clock.snapshot()
-        return {
-            "white_ms": snap.white_ms,
-            "black_ms": snap.black_ms,
-            "turn": snap.turn,
-            "running": snap.running,
-            "flagged": snap.flagged,
-        }
 
     return app
 

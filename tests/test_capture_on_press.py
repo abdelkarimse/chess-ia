@@ -237,7 +237,7 @@ def test_a_press_with_nothing_moved_reads_nothing():
         assert not result["committed"]
         assert result["reason"] == "no move read"
         assert pipe.board.board_fen() == chess.Board().board_fen()
-        assert pipe.clock.snapshot().turn == "white"       # the clock stayed put
+        assert pipe._move_history == []                    # nothing was committed
 
 
 def test_the_press_is_refused_until_the_board_is_locked():
@@ -255,3 +255,113 @@ if __name__ == "__main__":
         if name.startswith("test_") and callable(test):
             test()
             print(f"ok  {name}")
+
+
+def test_the_detected_pane_refreshes_between_presses():
+    """The other half of the same rule: the *game* does not follow between
+    presses, but the Detected pane must, or the camera view sits frozen on
+    the opening position while real pieces move. Live detection is throttled
+    to `idle_detect_hz`, not switched off.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        pipe, camera = _pipeline(Path(tmp))
+        assert pipe.settings.capture.idle_detect_hz > 0, "live detection is off"
+
+        played = chess.Board()
+        played.push_san("e4")
+        camera.show(played)
+        pipe._ingest(camera.frame, camera.detections())
+
+        observed = pipe.snapshot()["game"]["observed_fen"]
+        assert observed == played.board_fen(), "Detected pane did not follow the board"
+        # ...while the game itself stayed put, waiting for the press.
+        assert pipe.board.board_fen() == chess.Board().board_fen()
+
+
+def test_live_detection_is_throttled_and_yields_to_a_press():
+    with tempfile.TemporaryDirectory() as tmp:
+        pipe, _ = _pipeline(Path(tmp))
+        period = 1.0 / pipe.settings.capture.idle_detect_hz
+
+        pipe._last_detect_at = 100.0
+        assert pipe._should_detect(100.0 + period + 0.01)
+        assert not pipe._should_detect(100.0 + period / 2)
+
+        # A press runs the detector on its own frames; the loop must not
+        # fight it for the camera.
+        pipe._capturing = True
+        assert not pipe._should_detect(100.0 + period + 0.01)
+
+
+# ------------------------------------------------- realtime analysis of camera
+
+class _CountingEngine:
+    """Stands in for Stockfish: records every position it was asked about."""
+
+    path = "fake"
+    available = True
+
+    def __init__(self):
+        self.asked: list[str] = []
+
+    def top_moves(self, board, depth=None):
+        self.asked.append(board.board_fen())
+        return []
+
+
+def test_analysis_follows_the_board_on_camera_not_the_tracked_game():
+    """The point of the live mode: advice is about the position the camera can
+    see, so it updates as pieces move and without waiting for a reading.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        pipe, camera = _pipeline(Path(tmp))
+        pipe.engine = _CountingEngine()
+
+        played = chess.Board()
+        played.push_san("e4")
+        camera.show(played)
+        pipe._ingest(camera.frame, camera.detections())
+
+        pipe.analyze()
+
+        # The game has not been told about e4 -- only the camera has.
+        assert pipe.board.board_fen() == chess.Board().board_fen()
+        assert pipe.engine.asked, "the engine was never consulted"
+        assert all(fen == played.board_fen() for fen in pipe.engine.asked)
+
+
+def test_the_analysis_thread_reruns_only_when_the_position_changes():
+    import threading
+    import time as _time
+
+    with tempfile.TemporaryDirectory() as tmp:
+        pipe, camera = _pipeline(Path(tmp))
+        pipe.engine = _CountingEngine()
+        pipe.settings = replace(pipe.settings, capture=replace(
+            pipe.settings.capture, analysis_poll_s=0.05,
+        ))
+
+        camera.show(chess.Board())
+        pipe._ingest(camera.frame, camera.detections())
+
+        pipe._running = True
+        worker = threading.Thread(target=pipe._analysis_loop, daemon=True)
+        worker.start()
+        try:
+            _time.sleep(0.4)
+            after_first = len(pipe.engine.asked)
+            assert after_first > 0, "a visible position was never analysed"
+
+            # A still board must not be re-analysed frame after frame.
+            _time.sleep(0.4)
+            assert len(pipe.engine.asked) == after_first, "re-analysed a still board"
+
+            played = chess.Board()
+            played.push_san("e4")
+            camera.show(played)
+            pipe._ingest(camera.frame, camera.detections())
+            _time.sleep(0.4)
+            assert len(pipe.engine.asked) > after_first, "a moved piece was ignored"
+        finally:
+            pipe._running = False
+            worker.join(timeout=2)

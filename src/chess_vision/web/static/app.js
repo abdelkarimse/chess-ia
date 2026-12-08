@@ -146,6 +146,7 @@ const state = {
   flashUntil: 0,
   pressBusy: false,
   gameStarted: false,
+  movesShown: 3,
   lastRender: 0,
   animationId: null,
 };
@@ -171,8 +172,8 @@ async function connect() {
       state.previousSnapshot = state.snapshot;
       state.snapshot = JSON.parse(event.data);
 
-      const prevFen = state.previousSnapshot?.tracked?.fen;
-      const currFen = state.snapshot?.tracked?.fen;
+      const prevFen = state.previousSnapshot?.game?.fen;
+      const currFen = state.snapshot?.game?.fen;
       if (currFen && prevFen !== currFen) {
         post('/api/analyze', {}).catch(() => {});
       }
@@ -459,12 +460,18 @@ function drawSim() {
       const { col, row } = squareToCell(name, blackAtBottom);
       return { x: col * cell + cell / 2, y: row * cell + cell / 2 };
     };
-    const alpha = state.adviceStale ? 0.28 : 0.88;
-    const best = (side) => advice?.[side]?.[0] || null;
-    const white = best('white');
-    const black = best('black');
-    if (white) drawArrow(ctx, center(white.from_square), center(white.to_square), cell, '#15803d', alpha);
-    if (black) drawArrow(ctx, center(black.from_square), center(black.to_square), cell, '#c2410c', alpha);
+    const base = state.adviceStale ? 0.28 : 0.88;
+    const count = Math.max(1, state.movesShown || 1);
+
+    // Each side's top N, the best one solid and the alternatives faded, so
+    // the ranking is readable without a legend.
+    [['white', '#15803d'], ['black', '#c2410c']].forEach(([side, colour]) => {
+      (advice?.[side] || []).slice(0, count).forEach((move, rank) => {
+        if (!move?.from_square || !move?.to_square) return;
+        const alpha = base * (rank === 0 ? 1 : 0.45 / rank);
+        drawArrow(ctx, center(move.from_square), center(move.to_square), cell, colour, alpha);
+      });
+    });
   }
 }
 
@@ -481,50 +488,20 @@ const AudioCues = {
     this.previous = snapshot;
     if (!previous) return;
 
-    const { game, clock, board } = snapshot;
+    const { game, board } = snapshot;
     const ply = plyOf(game.fen);
     const plyBefore = plyOf(previous.game.fen);
     const moved = ply !== null && plyBefore !== null && ply > plyBefore;
-    const restarted = ply !== null && plyBefore !== null && ply < plyBefore;
     const ended = Boolean(game.outcome) && !previous.game.outcome;
-
-    if (restarted) {
-      this.lowWarned.white = false;
-      this.lowWarned.black = false;
-    }
 
     if (moved) {
       const san = game.last_move || '';
       SoundManager.play(cueForSan(san));
       if (!ended && san.endsWith('+')) setTimeout(() => SoundManager.play('check'), 110);
-    } else if (!restarted
-      && (clock.turn !== previous.clock.turn
-        || clock.running !== previous.clock.running)) {
-      SoundManager.play('press');
     }
 
     if (ended) setTimeout(() => SoundManager.play('gameOver'), moved ? 170 : 0);
-    if (clock.flagged && !previous.clock.flagged) SoundManager.play('flag');
     if (board.calibrated && !previous.board.calibrated) SoundManager.play('calibrated');
-
-    // Tick & low time warnings
-    const live = clock.turn === 'white' ? clock.white_ms : clock.black_ms;
-    if (clock.running && !clock.flagged && live > 0 && live < 10000) {
-      const second = Math.ceil(live / 1000);
-      if (second !== this.tickSecond) {
-        this.tickSecond = second;
-        SoundManager.play('tick');
-      }
-    } else this.tickSecond = null;
-
-    ['white', 'black'].forEach(side => {
-      const remaining = side === 'white' ? clock.white_ms : clock.black_ms;
-      if (remaining > 30000) this.lowWarned[side] = false;
-      else if (clock.running && clock.turn === side && remaining > 10000 && !this.lowWarned[side]) {
-        this.lowWarned[side] = true;
-        SoundManager.play('lowTime');
-      }
-    });
 
     // Shutter on press-read
     const readAt = captureAt(snapshot);
@@ -591,27 +568,14 @@ function render() {
     tag.className = 'card-badge';
   }
 
-  // Clock
-  const clock = snapshot.clock;
-  $('#time-white').textContent = formatMs(clock.white_ms);
-  $('#time-black').textContent = formatMs(clock.black_ms);
-  ['white', 'black'].forEach(side => {
-    const el = $(`clock-${side}`);
-    const ms = side === 'white' ? clock.white_ms : clock.black_ms;
-    el.className = 'clock-side'
-      + (clock.turn === side && clock.running ? ' active' : '')
-      + (clock.flagged === side ? ' flagged' : '')
-      + (ms < 30000 ? ' low' : '');
-  });
-  $('#btn-clock').textContent = clock.running ? 'Pause clock' : 'Start clock';
-
   // Press button
   const reading = state.pressBusy || Boolean(snapshot.capture?.capturing);
   const pressBtn = $('#btn-press');
-  pressBtn.textContent = reading ? 'Reading…' : 'Press & read';
+  pressBtn.textContent = reading ? 'Reading…' : 'Read board';
   pressBtn.disabled = reading;
 
   // Advice
+  renderRobot(snapshot.robot);
   renderAdvice('white', 'adv-white');
   renderAdvice('black', 'adv-black');
   renderEvalBar();
@@ -637,6 +601,39 @@ function render() {
   $('#status-meta').textContent = meta.join(' · ');
 
   setStatus(snapshot.status.message, snapshot.status.kind);
+}
+
+function renderRobot(robot) {
+  if (!robot) return;
+
+  $$$('#robot-toggle .segment').forEach(btn => {
+    const active = btn.dataset.robot === (robot.enabled ? 'on' : 'off');
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+
+  const line = $safe('robot-move', false);
+  const steps = $safe('robot-steps', false);
+  if (!line || !steps) return;
+
+  if (!robot.enabled) {
+    line.textContent = 'Off \u2014 both sides are yours.';
+    steps.replaceChildren();
+    return;
+  }
+
+  const last = robot.last;
+  line.textContent = last
+    ? `Played ${last.san} (${last.evaluation}) \u00b7 ${last.driver} arm`
+    : 'Playing black \u2014 waiting for your move.';
+
+  // The simulated arm moves nothing, so these are the motions a real one
+  // would have to make. Shown so the hand-off is checkable before hardware.
+  steps.replaceChildren(...(last?.steps ?? []).map(text => {
+    const li = document.createElement('li');
+    li.textContent = text;
+    return li;
+  }));
 }
 
 function renderAdvice(side, elementId) {
@@ -682,6 +679,22 @@ function setStatus(message, kind) {
 }
 
 /* --------------------------------------------------------------------------
+   Camera Feed
+   -------------------------------------------------------------------------- */
+function wireFeed() {
+  const feed = $('#feed');
+  if (!feed) {
+    console.warn('[wireFeed] #feed not found in DOM');
+    return;
+  }
+
+  // An MJPEG connection that drops never recovers on its own, so reopen it.
+  const open = () => { feed.src = `/stream.mjpg?t=${Date.now()}`; };
+  feed.addEventListener('error', () => setTimeout(open, 1000));
+  open();
+}
+
+/* --------------------------------------------------------------------------
    Start Dialog
    -------------------------------------------------------------------------- */
 const StartDialog = {
@@ -706,14 +719,9 @@ const StartDialog = {
     return $safe('start-modal', false)?.hidden === false;
   },
 
-  async startGame() {
+  startGame() {
     this.hide();
     state.gameStarted = true;
-    try {
-      await post('/api/clock/start');
-    } catch (e) {
-      Toast.error('Could not start the clock: ' + e.message);
-    }
   },
 };
 
@@ -918,12 +926,6 @@ function wireButtons() {
     }
   });
 
-  // Clock controls
-  on('btn-clock', 'click', () => {
-    const running = state.snapshot?.clock.running;
-    post(running ? '/api/clock/pause' : '/api/clock/start').catch(e => Toast.error(e.message));
-  });
-
   on('btn-press', 'click', async () => {
     state.pressBusy = true;
     render();
@@ -938,13 +940,11 @@ function wireButtons() {
     }
   });
 
-  on('btn-clock-reset', 'click', () => post('/api/clock/reset', {}).catch(e => Toast.error(e.message)));
-
 
   on('btn-start-game', 'click', () => StartDialog.startGame());
 
   on('btn-newgame', 'click', () => {
-    if (confirm('Start a new game? This will reset the board and clock.')) {
+    if (confirm('Start a new game? This will reset the board.')) {
       state.gameStarted = false;
       post('/api/game/reset')
         .then(() => StartDialog.show())
@@ -990,6 +990,30 @@ function wireButtons() {
     });
   });
 
+  // How many engine moves to draw
+  const moves = $safe('moves');
+  if (moves) {
+    const show = () => {
+      state.movesShown = Number(moves.value);
+      const label = $safe('moves-value', false);
+      if (label) label.textContent = moves.value;
+      drawSim();
+    };
+    moves.addEventListener('input', show);
+    show();
+  }
+
+  // Robot opponent
+  $$$('#robot-toggle .segment').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      try {
+        await post('/api/robot', { enabled: btn.dataset.robot === 'on' });
+      } catch (e) {
+        Toast.error('Could not set the robot: ' + e.message);
+      }
+    });
+  });
+
   // Keyboard shortcuts
   window.addEventListener('keydown', (event) => {
     if (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA') return;
@@ -1029,6 +1053,7 @@ function boot() {
   try {
     Toast.init();
     SoundManager.init();
+    wireFeed();
     wireCamera();
     wireButtons();
     StartDialog.show();

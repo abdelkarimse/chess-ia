@@ -57,18 +57,6 @@
         <div class="hint" id="camera-hint" hidden aria-live="polite"></div>
       </div>
 
-      <!-- Clock -->
-      <div class="clock" id="clock" role="timer" aria-label="Game clock">
-        <div class="clock-side" id="clock-black" role="timer" aria-label="Black clock">
-          <span class="clock-label">Black</span>
-          <span class="clock-time" id="time-black" aria-live="polite">5:00</span>
-        </div>
-        <div class="clock-side" id="clock-white" role="timer" aria-label="White clock">
-          <span class="clock-label">White</span>
-          <span class="clock-time" id="time-white" aria-live="polite">5:00</span>
-        </div>
-      </div>
-
       <!-- Camera Controls -->
       <div class="controls" role="group" aria-label="Camera controls">
         <button class="btn primary" id="btn-detect" type="button">Auto-detect board</button>
@@ -78,9 +66,15 @@
       </div>
 
       <div class="controls" role="group" aria-label="Game controls">
-        <button class="btn" id="btn-clock" type="button">Start clock</button>
-        <button class="btn primary" id="btn-press" type="button" title="Press the clock and read the move (P)">Press &amp; read</button>
-        <button class="btn" id="btn-clock-reset" type="button">Reset clock</button>
+        <button class="btn primary" id="btn-press" type="button" title="Read the board now (Enter)">Read board</button>
+
+        <div class="slider-group">
+          <label for="moves">
+            Moves shown
+            <strong id="moves-value">3</strong>
+            <input type="range" id="moves" min="1" max="5" value="3" step="1" aria-label="How many engine moves to draw">
+          </label>
+        </div>
 
         <div class="slider-group">
           <label for="conf">
@@ -131,6 +125,19 @@
         <div class="advice-line" id="adv-black-line" aria-live="polite"></div>
       </div>
 
+      <!-- Robot Opponent -->
+      <div class="robot" aria-labelledby="robot-title">
+        <div class="robot-head">
+          <h3 id="robot-title" class="robot-title">Robot opponent &mdash; black</h3>
+          <div class="segmented" id="robot-toggle" role="group" aria-label="Robot opponent">
+            <button class="segment" type="button" data-robot="off" id="robot-off" aria-pressed="false">Off</button>
+            <button class="segment active" type="button" data-robot="on" id="robot-on" aria-pressed="true">On</button>
+          </div>
+        </div>
+        <p class="robot-move" id="robot-move" aria-live="polite">Playing black &mdash; waiting for your move.</p>
+        <ol class="robot-steps" id="robot-steps" aria-live="polite"></ol>
+      </div>
+
       <!-- Analysis Controls -->
       <div class="controls" role="group" aria-label="Analysis controls">
         <button class="btn" id="btn-newgame" type="button">New game</button>
@@ -155,9 +162,9 @@
       <h2 class="modal-title" id="start-title">New game</h2>
     </div>
     <div class="modal-body">
-      <p class="start-lead">Set the pieces, point the camera at the board, then start the clock.</p>
+      <p class="start-lead">Point the camera at the board and lock it. The position is read and analysed live.</p>
       <ul class="start-keys">
-        <li><kbd>Enter</kbd><span>Press the clock and read the move</span></li>
+        <li><kbd>Enter</kbd><span>Read the board now</span></li>
         <li><kbd>A</kbd><span>Auto-detect the board</span></li>
         <li><kbd>Esc</kbd><span>Cancel corner picking</span></li>
       </ul>
@@ -171,7 +178,7 @@
   <img id="feed" alt="" class="offscreen" />
 
   <!-- Scripts -->
-  <script src="/static/sound.js?v=20261208d" defer></script>
-  <script src="/static/app.js?v=20261208d" defer></script>
+  <script src="/static/sound.js?v=20261208j" defer></script>
+  <script src="/static/app.js?v=20261208j" defer></script>
 </body>
 </html>

@@ -28,11 +28,7 @@ def find_model() -> str | None:
 
 def find_stockfish() -> str | None:
     return _first_existing([
-        shutil.which("stockfish"),
-        "/usr/games/stockfish",
-        "/usr/local/bin/stockfish",
-        "/usr/bin/stockfish",
-        "stockfish.exe",
+        '/usr/bin/stockfish'
     ])
 
 
@@ -325,6 +321,14 @@ class CaptureConfig:
     settle_timeout_s: float = 2.0
 
     vote_fraction: float = 0.5
+    # Between presses the detector only has to run often enough to keep the
+    # Detected pane honest. 0 stops it entirely: the camera then shows live
+    # video and the position only changes when asked. The board lock is
+    # unaffected either way -- that keeps watching, at its own cost.
+    idle_detect_hz: float = 2.0
+    # How often the analysis thread looks for a new position. Cheap: it only
+    # compares the detected placement, and runs the engine when it changed.
+    analysis_poll_s: float = 0.3
 
 
 
@@ -334,6 +338,10 @@ class CaptureConfig:
     relaxed_min_gain: float = 2.0
 
     def validate(self) -> None:
+        if not 0.05 <= self.analysis_poll_s <= 5.0:
+            raise ValueError("CaptureConfig.analysis_poll_s must be 0.05-5.0")
+        if not 0.0 <= self.idle_detect_hz <= 30.0:
+            raise ValueError("CaptureConfig.idle_detect_hz must be 0-30 (0 disables)")
         if not 1 <= self.settle_frames <= 20:
             raise ValueError("CaptureConfig.settle_frames must be 1-20")
         if not 0.1 <= self.settle_timeout_s <= 10.0:
@@ -365,18 +373,6 @@ class EngineConfig:
 
 
 @dataclass(frozen=True)
-class ClockConfig:
-    base_seconds: int = 300
-    increment_seconds: int = 3
-
-    def validate(self) -> None:
-        if not 10 <= self.base_seconds <= 7200:
-            raise ValueError("ClockConfig.base_seconds must be 10-7200")
-        if not 0 <= self.increment_seconds <= 120:
-            raise ValueError("ClockConfig.increment_seconds must be 0-120")
-
-
-@dataclass(frozen=True)
 class WebConfig:
     host: str = "127.0.0.1"
     port: int = 8000
@@ -402,7 +398,6 @@ class Settings:
     tracker: TrackerConfig = field(default_factory=TrackerConfig)
     capture: CaptureConfig = field(default_factory=CaptureConfig)
     engine: EngineConfig = field(default_factory=EngineConfig)
-    clock: ClockConfig = field(default_factory=ClockConfig)
     web: WebConfig = field(default_factory=WebConfig)
 
     @property
@@ -423,7 +418,6 @@ class Settings:
         self.tracker.validate()
         self.capture.validate()
         self.engine.validate()
-        self.clock.validate()
         self.web.validate()
         if self.warp_size not in (400, 600, 800, 1000):
             raise ValueError("Settings.warp_size must be one of 400, 600, 800, 1000")
