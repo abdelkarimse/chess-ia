@@ -133,7 +133,6 @@
 
       <!-- Analysis Controls -->
       <div class="controls" role="group" aria-label="Analysis controls">
-        <button class="btn primary" id="btn-analyze" type="button">Analyze position</button>
         <button class="btn" id="btn-newgame" type="button">New game</button>
       </div>
 
@@ -149,11 +148,30 @@
     <span class="muted" id="status-meta" aria-live="polite"></span>
   </footer>
 
+  <!-- Start Game Dialog -->
+  <div class="modal-backdrop" id="start-backdrop" hidden></div>
+  <div class="modal start-modal" id="start-modal" role="dialog" aria-modal="true" aria-labelledby="start-title" hidden>
+    <div class="modal-header">
+      <h2 class="modal-title" id="start-title">New game</h2>
+    </div>
+    <div class="modal-body">
+      <p class="start-lead">Set the pieces, point the camera at the board, then start the clock.</p>
+      <ul class="start-keys">
+        <li><kbd>Enter</kbd><span>Press the clock and read the move</span></li>
+        <li><kbd>A</kbd><span>Auto-detect the board</span></li>
+        <li><kbd>Esc</kbd><span>Cancel corner picking</span></li>
+      </ul>
+    </div>
+    <div class="modal-footer">
+      <button class="btn primary" id="btn-start-game" type="button">Start game</button>
+    </div>
+  </div>
+
   <!-- MJPEG Feed (offscreen) -->
   <img id="feed" alt="" class="offscreen" />
 
   <!-- Scripts -->
-  <script src="/static/sound.js"></script>
-  <script src="/static/app.js"></script>
+  <script src="/static/sound.js?v=20261208d" defer></script>
+  <script src="/static/app.js?v=20261208d" defer></script>
 </body>
 </html>

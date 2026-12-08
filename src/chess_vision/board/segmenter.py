@@ -59,7 +59,7 @@ class BoardSegmenter:
             bbox = detected.boxes.xyxy[0].cpu().numpy()
         else:
             bbox = np.array([w * 0.08, h * 0.04, w * 0.92, h * 0.96], dtype=np.float32)
-        sam_result = self._sam.predict(image, bboxes=[bbox], verbose=False)[0]
+        sam_result = self._sam.predict(image, bboxes=np.array([bbox], dtype=np.float32), verbose=False)[0]
         if sam_result.masks is None or len(sam_result.masks.data) == 0:
             return None
         return (sam_result.masks.data[0].cpu().numpy() * 255).astype(np.uint8)

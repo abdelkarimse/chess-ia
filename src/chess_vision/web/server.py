@@ -108,6 +108,11 @@ def create_app(settings: Settings | None = None, pipeline: VisionPipeline | None
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["X-XSS-Protection"] = "1; mode=block"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        # Prevent caching of static assets during development
+        if request.url.path.startswith("/static/") and request.url.path.endswith(".js"):
+            response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+            response.headers["Pragma"] = "no-cache"
+            response.headers["Expires"] = "0"
         return response
 
     def get_pipeline() -> VisionPipeline:

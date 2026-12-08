@@ -10,9 +10,16 @@
 /* --------------------------------------------------------------------------
    Utilities
    -------------------------------------------------------------------------- */
-const $ = (id) => document.getElementById(id);
+const $ = (ref) => document.getElementById(ref[0] === '#' ? ref.slice(1) : ref);
 const $$ = (selector, root = document) => root.querySelector(selector);
 const $$$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+
+/** Safe element getter with optional logging */
+const $safe = (id, warn = true) => {
+  const el = document.getElementById(id);
+  if (!el && warn) console.warn(`[$safe] Element #${id} not found`);
+  return el;
+};
 
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 const formatMs = (ms) => {
@@ -138,6 +145,7 @@ const state = {
   adviceStale: false,
   flashUntil: 0,
   pressBusy: false,
+  gameStarted: false,
   lastRender: 0,
   animationId: null,
 };
@@ -162,6 +170,13 @@ async function connect() {
     try {
       state.previousSnapshot = state.snapshot;
       state.snapshot = JSON.parse(event.data);
+
+      const prevFen = state.previousSnapshot?.tracked?.fen;
+      const currFen = state.snapshot?.tracked?.fen;
+      if (currFen && prevFen !== currFen) {
+        post('/api/analyze', {}).catch(() => {});
+      }
+
       render();
     } catch (e) {
       console.error('Failed to parse snapshot:', e);
@@ -660,15 +675,57 @@ function renderEvalBar() {
 }
 
 function setStatus(message, kind) {
-  $('#status-text').textContent = message;
-  $('#status-dot').className = `status-dot ${kind || ''}`;
+  const textEl = $safe('status-text', false);
+  const dotEl = $safe('status-dot', false);
+  if (textEl) textEl.textContent = message;
+  if (dotEl) dotEl.className = `status-dot ${kind || ''}`;
 }
+
+/* --------------------------------------------------------------------------
+   Start Dialog
+   -------------------------------------------------------------------------- */
+const StartDialog = {
+  show() {
+    const backdrop = $safe('start-backdrop', false);
+    const modal = $safe('start-modal', false);
+    if (backdrop) backdrop.hidden = false;
+    if (modal) {
+      modal.hidden = false;
+      $safe('btn-start-game', false)?.focus();
+    }
+  },
+
+  hide() {
+    const backdrop = $safe('start-backdrop', false);
+    const modal = $safe('start-modal', false);
+    if (backdrop) backdrop.hidden = true;
+    if (modal) modal.hidden = true;
+  },
+
+  get open() {
+    return $safe('start-modal', false)?.hidden === false;
+  },
+
+  async startGame() {
+    this.hide();
+    state.gameStarted = true;
+    try {
+      await post('/api/clock/start');
+    } catch (e) {
+      Toast.error('Could not start the clock: ' + e.message);
+    }
+  },
+};
 
 /* --------------------------------------------------------------------------
    Camera Interaction
    -------------------------------------------------------------------------- */
 function wireCamera() {
   const canvas = $('#camera');
+  if (!canvas) {
+    console.warn('[wireCamera] Canvas #camera not found in DOM');
+    return;
+  }
 
   canvas.addEventListener('mousedown', async (event) => {
     const snap = state.snapshot;
@@ -811,7 +868,47 @@ function wireButtons() {
 
   // Rotate / Flip
   $('#btn-flip').addEventListener('click', () => post('/api/board/rotate').catch(e => Toast.error(e.message)));
-  $('#btn-clear').addEventListener('click', async () => {
+  // Safe addEventListener helper
+  function on(id, event, handler) {
+    const el = $safe(id, false);
+    if (el) el.addEventListener(event, handler);
+    else console.warn(`[wireButtons] Element #${id} not found`);
+  }
+
+  // Camera controls
+  on('btn-detect', 'click', async (event) => {
+    await withLoading(event.currentTarget, async () => {
+      setStatus('Running SLID → LAPS → CPS…', '');
+      try {
+        const result = await post('/api/board/auto-detect');
+        if (!result.found) {
+          Toast.warning('Board not found — click the four corners instead');
+          setStatus('Board not found — click the four corners instead', 'warning');
+        } else {
+          Toast.success('Board detected and locked');
+        }
+      } catch (e) {
+        Toast.error('Detection failed: ' + e.message);
+        setStatus('Detection failed', 'error');
+      }
+    });
+  });
+
+  on('btn-pick', 'click', async () => {
+    if (state.mode === 'picking') {
+      setMode('idle');
+      return;
+    }
+    try {
+      await post('/api/board/clear');
+      setMode('picking');
+    } catch (e) {
+      Toast.error('Failed to clear calibration: ' + e.message);
+    }
+  });
+
+  on('btn-flip', 'click', () => post('/api/board/rotate').catch(e => Toast.error(e.message)));
+  on('btn-clear', 'click', async () => {
     setMode('idle');
     try {
       await post('/api/board/clear');
@@ -821,13 +918,13 @@ function wireButtons() {
     }
   });
 
-  // Clock
-  $('#btn-clock').addEventListener('click', () => {
+  // Clock controls
+  on('btn-clock', 'click', () => {
     const running = state.snapshot?.clock.running;
     post(running ? '/api/clock/pause' : '/api/clock/start').catch(e => Toast.error(e.message));
   });
 
-  $('#btn-press').addEventListener('click', async () => {
+  on('btn-press', 'click', async () => {
     state.pressBusy = true;
     render();
     try {
@@ -841,44 +938,48 @@ function wireButtons() {
     }
   });
 
-  $('#btn-clock-reset').addEventListener('click', () => post('/api/clock/reset', {}).catch(e => Toast.error(e.message)));
+  on('btn-clock-reset', 'click', () => post('/api/clock/reset', {}).catch(e => Toast.error(e.message)));
 
-  // Analysis
-  $('#btn-analyze').addEventListener('click', async (event) => {
-    await withLoading(event.currentTarget, async () => {
-      try {
-        await post('/api/analyze', {});
-        Toast.success('Analysis complete');
-      } catch (e) {
-        Toast.error('Analysis failed: ' + e.message);
-      }
-    });
-  });
 
-  $('#btn-newgame').addEventListener('click', () => {
+  on('btn-start-game', 'click', () => StartDialog.startGame());
+
+  on('btn-newgame', 'click', () => {
     if (confirm('Start a new game? This will reset the board and clock.')) {
-      post('/api/game/reset').catch(e => Toast.error(e.message));
+      state.gameStarted = false;
+      post('/api/game/reset')
+        .then(() => StartDialog.show())
+        .catch(e => Toast.error(e.message));
     }
   });
 
   // Confidence slider
-  const conf = $('#conf');
-  conf.addEventListener('input', () => {
-    $('#conf-value').textContent = (conf.value / 100).toFixed(2);
-  });
-  conf.addEventListener('change', debounce(() => {
-    post('/api/settings/confidence', { value: conf.value / 100 }).catch(e => Toast.error(e.message));
-  }, 200));
+  const conf = $safe('conf');
+  if (conf) {
+    conf.addEventListener('input', () => {
+      const valEl = $safe('conf-value');
+      if (valEl) valEl.textContent = (conf.value / 100).toFixed(2);
+    });
+    conf.addEventListener('change', debounce(() => {
+      post('/api/settings/confidence', { value: conf.value / 100 }).catch(e => Toast.error(e.message));
+    }, 200));
+  } else {
+    console.warn('[wireButtons] Confidence slider #conf not found');
+  }
 
   // Sound
-  const soundBtn = $('#btn-sound');
-  SoundManager.init();
-  soundBtn.addEventListener('click', () => SoundManager.play('toggle') && Sound.toggle());
+  const soundBtn = $safe('btn-sound');
+  if (soundBtn) {
+    SoundManager.init();
+    soundBtn.addEventListener('click', () => SoundManager.play('toggle') && Sound.toggle());
+  } else {
+    console.warn('[wireButtons] Sound button #btn-sound not found');
+  }
 
   // Source toggle
-  $$$('[data-source]').forEach(btn => {
+  const sourceBtns = $$$('[data-source]');
+  sourceBtns.forEach(btn => {
     btn.addEventListener('click', () => {
-      $$$('[data-source]').forEach(b => {
+      sourceBtns.forEach(b => {
         b.classList.remove('active');
         b.setAttribute('aria-selected', 'false');
       });
@@ -892,7 +993,15 @@ function wireButtons() {
   // Keyboard shortcuts
   window.addEventListener('keydown', (event) => {
     if (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA') return;
-    if (event.code === 'Space') { event.preventDefault(); $('#btn-analyze').click(); }
+
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      if (StartDialog.open) StartDialog.startGame();
+      else $safe('btn-press', false)?.click();
+      return;
+    }
+
+    if (StartDialog.open) return;
     if (event.key === 'a') $('#btn-detect').click();
     if (event.key === 'f') $('#btn-flip').click();
     if (event.key === 'c') $('#btn-pick').click();
@@ -906,21 +1015,28 @@ function wireButtons() {
    Connection Indicator
    -------------------------------------------------------------------------- */
 function updateConnectionIndicator(state) {
-  const dot = $('#m-link');
-  dot.className = 'status-indicator ' + state;
-  dot.setAttribute('aria-label', `Connection: ${state}`);
+  const dot = $safe('m-link', false);
+  if (dot) {
+    dot.className = 'status-indicator ' + state;
+    dot.setAttribute('aria-label', `Connection: ${state}`);
+  }
 }
 
 /* --------------------------------------------------------------------------
    Boot
    -------------------------------------------------------------------------- */
 function boot() {
-  Toast.init();
-  SoundManager.init();
-  wireCamera();
-  wireButtons();
-  connect();
-  requestAnimationFrame(loop);
+  try {
+    Toast.init();
+    SoundManager.init();
+    wireCamera();
+    wireButtons();
+    StartDialog.show();
+    connect();
+    requestAnimationFrame(loop);
+  } catch (err) {
+    console.error('[boot] Initialization error:', err);
+  }
 }
 
 function loop() {
@@ -929,9 +1045,4 @@ function loop() {
   state.animationId = requestAnimationFrame(loop);
 }
 
-// Start when DOM ready
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', boot);
-} else {
-  boot();
-}
+boot();

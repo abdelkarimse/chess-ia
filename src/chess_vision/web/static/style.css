@@ -683,6 +683,8 @@ body {
   display: flex;
   gap: var(--space-4);
   align-items: stretch;
+  justify-content: center;
+  aspect-ratio: 16 / 9;
 }
 
 /* Evaluation Bar */
@@ -729,8 +731,9 @@ body {
 /* Simulation Canvas */
 #sim {
   display: block;
-  width: 100%;
-  height: auto;
+  height: 100%;
+  width: auto;
+  max-width: 100%;
   aspect-ratio: 1;
   border-radius: var(--radius-lg);
   border: 1px solid var(--color-border-subtle);
@@ -1116,6 +1119,43 @@ body {
   z-index: -1;
 }
 
+/* Start Dialog */
+.start-lead {
+  margin: 0 0 var(--space-4);
+  color: var(--color-text-secondary);
+  line-height: 1.5;
+}
+
+.start-keys {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.start-keys li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+
+.start-keys kbd {
+  flex-shrink: 0;
+  min-width: 48px;
+  text-align: center;
+  padding: 4px 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-tertiary);
+  color: var(--color-text-primary);
+  font-family: inherit;
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-semibold);
+}
+
 /* ==========================================================================
    Responsive
    ========================================================================== */
@@ -1126,6 +1166,13 @@ body {
 
   .board-wrapper {
     flex-direction: column;
+    align-items: center;
+    aspect-ratio: auto;
+  }
+
+  #sim {
+    height: auto;
+    width: 100%;
   }
 
   .eval-bar {
