@@ -14,6 +14,7 @@ import math
 import threading
 import time
 from dataclasses import dataclass, field
+from typing import Callable
 
 import chess
 import cv2
@@ -22,6 +23,7 @@ import numpy as np
 from .board import BoardMapper, ChessboardDetector
 from .board.lock import BoardLock, LockState, STATUS
 from .camera import open_camera
+from .interfaces import FrameSource
 from .config import Settings
 from .game import (
     BoardStateTracker,
@@ -33,6 +35,15 @@ from .game import (
 from .pieces import PieceDetector
 from .pieces.assign import assign_squares
 from .pieces.shapes import load_calibrated, shapes_in_squares
+from .interfaces import (
+    PieceDetectorProtocol,
+    BoardDetectorProtocol,
+    BoardMapperProtocol,
+    TrackerProtocol,
+    EngineProtocol,
+    ClockProtocol,
+    BoardLockProtocol,
+)
 
 def consolidate_votes(
     votes: dict[int, list[tuple[int, bool, float]]],
@@ -81,26 +92,38 @@ def consolidate_votes(
 @dataclass
 class PipelineStatus:
     message: str = "Starting up..."
-    kind: str = "info"  # info | success | warning
+    kind: str = "info"
     updated_at: float = field(default_factory=time.time)
 
 
 class VisionPipeline:
-    def __init__(self, settings: Settings | None = None, camera=None, autostart: bool = True):
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        camera: FrameSource | None = None,
+        piece_detector: PieceDetectorProtocol | None = None,
+        board_detector: BoardDetectorProtocol | None = None,
+        board_mapper: BoardMapperProtocol | None = None,
+        tracker: TrackerProtocol | None = None,
+        engine: EngineProtocol | None = None,
+        clock: ClockProtocol | None = None,
+        board_lock: BoardLockProtocol | None = None,
+        autostart: bool = True,
+    ):
         self.settings = settings or Settings()
 
-        self.piece_detector = PieceDetector(self.settings.pieces)
-        self.board_detector = ChessboardDetector(self.settings.detector)
-        self.mapper = BoardMapper(
+        self.piece_detector = piece_detector or PieceDetector(self.settings.pieces)
+        self.board_detector = board_detector or ChessboardDetector(self.settings.detector)
+        self.mapper = board_mapper or BoardMapper(
             self.settings.calibration_file, warp_size=self.settings.warp_size
         )
-        self.tracker = BoardStateTracker(self.settings.tracker, warp_size=self.settings.warp_size)
-        self.lock = BoardLock(
+        self.tracker = tracker or BoardStateTracker(self.settings.tracker, warp_size=self.settings.warp_size)
+        self.lock = board_lock or BoardLock(
             self.mapper, self.board_detector, self.settings.lock,
             on_commit=self._on_board_moved, on_state=self._on_lock_state,
         )
-        self.engine = EngineAdvisor(self.settings.engine)
-        self.clock = ChessClock(self.settings.clock)
+        self.engine = engine or EngineAdvisor(self.settings.engine)
+        self.clock = clock or ChessClock(self.settings.clock)
         self.board = chess.Board()
 
         self.piece_shapes = shapes_in_squares(
@@ -117,7 +140,7 @@ class VisionPipeline:
         self._running = False
         self._detecting = False
 
-        self._frame: np.ndarray | None = None          # raw, un-annotated
+        self._frame: np.ndarray | None = None
         self._annotated: np.ndarray | None = None
         self._warped: np.ndarray | None = None
         self._detections: list = []
@@ -131,13 +154,12 @@ class VisionPipeline:
         self._capturing = False
         self._last_capture: dict | None = None
         self._capture_jpeg: bytes | None = None
-        self._last_detect_at = 0.0
 
         self.piece_detector.warmup()
         if autostart:
             self.start()
 
-    # --------------------------------------------------------------- lifetime
+
     def start(self) -> None:
         if self._running:
             return
@@ -164,11 +186,11 @@ class VisionPipeline:
                 if rotation is not None and rotation != self.mapper.rotation:
                     self.mapper.set_corners(self.mapper.corners, rotation)
                     self.mapper.ensure_pose(frame.shape[:2], self.piece_shapes)
-            # The reference is the "before" half of a move nobody has pressed
-            # for yet -- which, between presses, is always. `tracker.reset()`
-            # clears it along with the EMA, so carry it across by hand: a
-            # reference a couple of pixels out of register costs some diff
-            # noise, and having none at all costs the signal entirely.
+
+
+
+
+
             reference = self.tracker.reference_gray
             self.tracker.reset()
             if reference is not None:
@@ -189,7 +211,7 @@ class VisionPipeline:
             self._camera.release()
         self.engine.close()
 
-    # ------------------------------------------------------------- main loop
+
     def _loop(self) -> None:
         last_seq = -1
         previous = time.perf_counter()
@@ -200,38 +222,15 @@ class VisionPipeline:
                 continue
             last_seq = seq
 
-            started = time.perf_counter()
-            detections = (
-                self.piece_detector.detect(frame, conf=self.conf_threshold)
-                if self._should_detect(started) else None
-            )
             now = time.perf_counter()
 
             with self._lock:
                 self._frame = frame
-                if detections is not None:
-                    self._detections = detections
-                    self._last_detect_at = now
-                self._ingest(frame, detections)
+                self._ingest(frame, None)
                 instant = 1.0 / max(now - previous, 1e-6)
                 self._fps = instant if self._fps <= 0 else 0.85 * self._fps + 0.15 * instant
                 self._frame_index += 1
             previous = now
-
-    def _should_detect(self, now: float) -> bool:
-        """Whether this frame is worth running the detector on.
-
-        The reading that counts happens on the press, so between presses the
-        detector only has to run often enough to keep the Detected pane
-        honest. At `idle_detect_hz` zero it does not run at all: the camera
-        shows live video and the position changes only when asked.
-        """
-        if self._capturing:
-            return False        # the press is already detecting, on its own frames
-        hz = self.settings.capture.idle_detect_hz
-        if hz <= 0:
-            return False
-        return now - self._last_detect_at >= 1.0 / hz
 
     def _observations_legacy(self, detections: list) -> dict[int, tuple]:
         """Plane-only fallback: one lifted point per box, most confident wins."""
@@ -263,10 +262,10 @@ class VisionPipeline:
         for d, a in zip(detections, assignments):
             if a.square is None:
                 continue
-            # Fold geometric plausibility into the confidence, so a dubious
-            # placement is already demoted everywhere downstream -- the EMA
-            # tracker, move matching and the king tiebreak in moves.py all
-            # read this number and none of them need to change.
+
+
+
+
             observations[a.square] = (d.piece_type, d.color, d.conf * a.fit)
         self._assignments = assignments
         return observations
@@ -293,8 +292,8 @@ class VisionPipeline:
                 stable if len(stable) >= len(frame_observations) else frame_observations
             )
 
-        # The last boxes, not this frame's: a skipped frame must not blink the
-        # overlay off.
+
+
         self._annotated = self._render(frame, self._detections)
 
     def _commit_move(
@@ -309,18 +308,18 @@ class VisionPipeline:
         self.board.push(move)
         self._move_history.append(san)
         self._last_move_san = san
-        # This frame is the next move's "before" picture.
+
         self.tracker.capture_reference(warped)
         if press:
-            # Only pass the clock over when it is actually ticking: a chrono the
-            # user stopped stays stopped until they press again.
+
+
             if self.clock.snapshot().running:
                 self.clock.press(self.board.turn)
             else:
                 self.clock.set_turn(self.board.turn)
         return san
 
-    # ------------------------------------------------------- reading on a press
+
     def capture_move(self, press: bool = True) -> dict:
         """Read the board once, now, and commit at most one move.
 
@@ -368,8 +367,8 @@ class VisionPipeline:
                 )
                 relaxed = move is not None
 
-            # Whatever the outcome, the pane and the saved image show what the
-            # press actually saw -- that is how a misread gets diagnosed.
+
+
             self._detections = detections
             self._observed = observed
             self._capture_jpeg = self._encode(self._render(frame, detections))
@@ -447,7 +446,7 @@ class VisionPipeline:
 
         return consolidate_votes(votes, seen, vote_fraction), frame, detections, seen
 
-    # ---------------------------------------------------------------- drawing
+
     def _render(self, frame: np.ndarray, detections: list) -> np.ndarray:
         canvas = frame.copy()
         for d in detections:
@@ -463,7 +462,7 @@ class VisionPipeline:
                 )
         return self.mapper.draw_overlay(canvas)
 
-    # ------------------------------------------------------------------ reads
+
     @property
     def frame_index(self) -> int:
         return self._frame_index
@@ -571,7 +570,7 @@ class VisionPipeline:
             }
         return state
 
-    # --------------------------------------------------------------- commands
+
     def _set_status(self, message: str, kind: str = "info") -> None:
         self.status = PipelineStatus(message, kind)
 
@@ -601,8 +600,8 @@ class VisionPipeline:
 
         with self._lock:
             self.mapper.set_corners(result.as_corner_list())
-            # Winding first (it needs the pose), then which way round the
-            # board is, from the pieces we can already see.
+
+
             self.mapper.ensure_pose(frame.shape[:2], self.piece_shapes)
             rotation = self.mapper.infer_rotation(points)
             if rotation is None:

@@ -40,7 +40,7 @@ class StageTrace:
 
 @dataclass
 class DetectionResult:
-    quad: np.ndarray | None                 # (4, 2) in original frame pixels
+    quad: np.ndarray | None
     black_at_bottom: bool = False
     method: str = "none"
     stages: list[StageTrace] = field(default_factory=list)
@@ -64,7 +64,7 @@ class ChessboardDetector:
         self.cps = ChessboardPositionSearch(self.config.cps)
         self._segmenter: BoardSegmenter | None = None
 
-    # ------------------------------------------------------------------ stage
+
     def _run_stage(self, image: np.ndarray):
         segments = self.slid.detect(image)
         lattice_points = self.laps.detect(image, segments)
@@ -98,7 +98,7 @@ class ChessboardDetector:
         pts = np.asarray(points, dtype=np.float32).reshape(1, -1, 2)
         return cv2.perspectiveTransform(pts, homography)[0]
 
-    # ------------------------------------------------------------------- main
+
     def detect(
         self, frame_bgr: np.ndarray, piece_points: list | None = None
     ) -> DetectionResult:
@@ -114,7 +114,7 @@ class ChessboardDetector:
         destination = np.array(
             [[0, 0], [size, 0], [size, size], [0, size]], dtype=np.float32
         )
-        # Maps original frame pixels -> current working image pixels.
+
         to_work = cv2.getPerspectiveTransform(source, destination)
         work = cv2.warpPerspective(frame_bgr, to_work, (size, size))
 
@@ -137,8 +137,8 @@ class ChessboardDetector:
             )
 
             last_coarse = order_corners(self._apply(np.linalg.inv(to_work), frame.quad))
-            # Stages disagree: a crop can zoom past the board edge and lock onto a
-            # sub-grid. Keep whichever stage the grid-lock is most confident about.
+
+
             refined, fit = refine_playable_quad(frame_bgr, last_coarse)
             if fit > best_fit:
                 best_fit, best_quad = fit, refined
@@ -150,7 +150,7 @@ class ChessboardDetector:
             box = self._crop_box(frame.quad, offset, (size, size))
             crop_area = max(0.0, box[2] - box[0]) * max(0.0, box[3] - box[1])
             if crop_area >= 0.97 * work_area:
-                break  # the margin already covers the frame; another stage sees the same image
+                break
 
             to_work = self._crop_homography(box, size) @ to_work
             work = cv2.warpPerspective(frame_bgr, to_work, (size, size))
@@ -166,7 +166,7 @@ class ChessboardDetector:
                         method = "segmentation"
                         best_quad, _ = refine_playable_quad(frame_bgr, order_corners(coarse))
                         last_coarse = order_corners(coarse)
-                except Exception as exc:  # noqa: BLE001 - fallback must never crash the app
+                except Exception as exc:
                     print(f"[board] segmentation fallback failed: {exc}")
 
         if best_quad is None:

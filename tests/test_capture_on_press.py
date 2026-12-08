@@ -143,7 +143,7 @@ def _pipeline(tmp: Path):
 
     settings = Settings(calibration_file=str(tmp / "corners.npz"))
     settings = replace(settings, capture=replace(
-        settings.capture, settle_frames=3, idle_detect_hz=0.0,
+        settings.capture, settle_frames=3,
     ))
 
     original = pipeline_module.PieceDetector

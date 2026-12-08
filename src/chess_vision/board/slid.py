@@ -36,7 +36,7 @@ class StraightLineDetector:
         except cv2.error:
             return None
 
-    # ---------------------------------------------------------------- boosting
+
     def _edge_variants(self, gray: np.ndarray) -> list[np.ndarray]:
         cfg = self.config
         variants = []
@@ -107,7 +107,7 @@ class StraightLineDetector:
         ys = np.clip(np.rint(ys), 0, h - 1).astype(np.int32)
         return (edge_mask[ys, xs] > 0).mean(axis=1).astype(np.float32)
 
-    # ---------------------------------------------------------------- grouping
+
     def _should_link(self, a: Segment, b: Segment, t_delta: float) -> bool:
         """Paper's linking function.
 
@@ -157,8 +157,8 @@ class StraightLineDetector:
             [(segments[:, 0] + segments[:, 2]) / 2.0, (segments[:, 1] + segments[:, 3]) / 2.0]
         )
         lengths = np.array([segment_length(s) for s in segments])
-        # Only ever test pairs that are plausibly collinear: similar direction and
-        # centres no further apart than the two half-lengths plus a slack margin.
+
+
         order = np.argsort(angles)
         slack = 0.08 * np.sqrt(area)
 
@@ -181,7 +181,7 @@ class StraightLineDetector:
             groups.setdefault(find(i), []).append(i)
         return list(groups.values())
 
-    # ----------------------------------------------------------------- merging
+
     @staticmethod
     def _merge_group(segments: np.ndarray, members: list[int]) -> Segment:
         pts = np.vstack(
@@ -198,7 +198,7 @@ class StraightLineDetector:
         p_end = origin + t.max() * direction
         return np.array([p_start[0], p_start[1], p_end[0], p_end[1]], dtype=np.float32)
 
-    # -------------------------------------------------------------------- main
+
     def detect(self, image: np.ndarray) -> np.ndarray:
         """Return merged line segments, longest first, as an (N, 4) float array."""
         gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)

@@ -27,7 +27,7 @@ class BoardSegmenter:
     @property
     def available(self) -> bool:
         try:
-            import ultralytics  # noqa: F401
+            import ultralytics
         except ImportError:
             return False
         return True

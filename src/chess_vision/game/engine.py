@@ -45,12 +45,12 @@ class EngineAdvisor:
             return self._engine
         try:
             self._engine = chess.engine.SimpleEngine.popen_uci(self.config.path)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             print(f"[engine] could not start {self.config.path}: {exc}")
             self._broken = True
         return self._engine
 
-    # ------------------------------------------------------------------ query
+
     def top_moves(self, board: chess.Board, depth: int | None = None) -> list[MoveAdvice]:
         if not list(board.legal_moves):
             return []
@@ -59,7 +59,7 @@ class EngineAdvisor:
             if engine is not None:
                 try:
                     return self._analyse(engine, board, depth or self.config.depth)
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     print(f"[engine] analysis failed, falling back: {exc}")
                     self._shutdown_locked()
         return self._heuristic(board)
@@ -117,7 +117,7 @@ class EngineAdvisor:
             line=" ".join(sans),
         )
 
-    # --------------------------------------------------------------- fallback
+
     @staticmethod
     def _heuristic(board: chess.Board) -> list[MoveAdvice]:
         values = {
@@ -151,12 +151,12 @@ class EngineAdvisor:
             for gain, move, san in scored[:3]
         ]
 
-    # ---------------------------------------------------------------- cleanup
+
     def _shutdown_locked(self) -> None:
         if self._engine is not None:
             try:
                 self._engine.quit()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
             self._engine = None
 

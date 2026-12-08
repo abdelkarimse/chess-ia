@@ -14,7 +14,7 @@ import numpy as np
 
 from ..config import TrackerConfig
 
-Observation = tuple[int, bool, float]  # piece type, colour, confidence
+Observation = tuple[int, bool, float]
 
 
 class BoardStateTracker:
@@ -25,7 +25,7 @@ class BoardStateTracker:
         self.reset()
 
     def reset(self) -> None:
-        # columns: [empty, white, black]
+
         self.color_ema = np.zeros((64, 3), dtype=np.float32)
         self.color_ema[:, 0] = 1.0
         self.type_ema = np.zeros((64, 7), dtype=np.float32)
@@ -55,7 +55,7 @@ class BoardStateTracker:
                 self.type_ema[square] *= 1.0 - alpha
                 self.type_ema[square, piece_type] += alpha * conf
 
-                # Chess-rule prior: nudge toward the piece the tracked game expects.
+
                 known = board.piece_at(square)
                 if known is not None and known.color == color:
                     self.type_ema[square, known.piece_type] += alpha * 0.25

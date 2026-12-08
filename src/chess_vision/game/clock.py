@@ -39,7 +39,7 @@ class ChessClock:
         self._last_tick = time.monotonic()
         self._flagged: bool | None = None
 
-    # ------------------------------------------------------------------ ticks
+
     def _accrue(self) -> None:
         now = time.monotonic()
         if self._running and self._flagged is None:
@@ -50,7 +50,7 @@ class ChessClock:
                 self._running = False
         self._last_tick = now
 
-    # ---------------------------------------------------------------- control
+
     def start(self) -> None:
         self._accrue()
         if self._flagged is None:
@@ -76,7 +76,7 @@ class ChessClock:
         self._accrue()
         self._turn = side
 
-    # --------------------------------------------------------------- read-out
+
     def snapshot(self) -> ClockSnapshot:
         self._accrue()
         flagged = None

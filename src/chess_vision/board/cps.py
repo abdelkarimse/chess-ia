@@ -43,10 +43,10 @@ from .geometry import (
 
 @dataclass
 class FrameCandidate:
-    quad: np.ndarray        # (4, 2) ordered corners
+    quad: np.ndarray
     score: float
-    inside: int             # lattice points captured
-    alpha: float            # estimated square width
+    inside: int
+    alpha: float
 
 
 def _weight(x: float, area: float, i: int) -> float:
@@ -112,7 +112,7 @@ class ChessboardPositionSearch:
     def __init__(self, config: CpsConfig | None = None):
         self.config = config or CpsConfig()
 
-    # ------------------------------------------------------------- clustering
+
     def _largest_cluster(self, points: np.ndarray, radius: float) -> np.ndarray:
         n = len(points)
         if n == 0:
@@ -146,7 +146,7 @@ class ChessboardPositionSearch:
             return max(float(np.ptp(cluster, axis=0).max()) / 7.0, 1.0)
         return max(np.sqrt(area) / 7.0, 1.0)
 
-    # ---------------------------------------------------------- frame sources
+
     def _candidate_lines(
         self, segments: np.ndarray, cluster: np.ndarray, alpha: float, relax: float = 1.0
     ) -> list[int]:
@@ -220,9 +220,9 @@ class ChessboardPositionSearch:
             direction = np.array([seg[2] - seg[0], seg[3] - seg[1]], dtype=np.float64)
             directions.append(direction / max(np.linalg.norm(direction), 1e-9))
 
-        # Endpoint order is arbitrary, so align every direction with the first
-        # one. Without this the normal flips and the two sides of the board end
-        # up in the same bucket.
+
+
+
         reference = directions[0]
         offsets = []
         for idx, direction in zip(family, directions):
@@ -237,7 +237,7 @@ class ChessboardPositionSearch:
         high = [family[i] for i in order[::-1][:depth]]
         return low, high
 
-    # -------------------------------------------------------------------- main
+
     def search(
         self, segments: np.ndarray, lattice_points: np.ndarray, shape: tuple[int, int]
     ) -> FrameCandidate | None:
@@ -308,10 +308,10 @@ class ChessboardPositionSearch:
                         score, inside = polyscore(quad, cluster)
                         if score <= 0.0:
                             continue
-                        # Coverage first, polyscore to break ties. The paper
-                        # maximises polyscore alone, but its L^4 / A_F^2 term
-                        # rewards density, and on a populated board the densest
-                        # frame is the piece-free middle rather than the board.
+
+
+
+
                         if best is None or (inside, score) > (best.inside, best.score):
                             best = FrameCandidate(
                                 quad=quad, score=score, inside=inside, alpha=alpha

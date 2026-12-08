@@ -25,7 +25,7 @@ class PieceShape:
     base_diameter_mm: float
 
 
-# Staunton tournament set, FIDE-compliant proportions.
+
 PIECE_SHAPES: dict[int, PieceShape] = {
     chess.PAWN: PieceShape(47.0, 30.0),
     chess.ROOK: PieceShape(50.0, 32.0),

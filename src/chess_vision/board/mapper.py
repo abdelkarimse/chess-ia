@@ -16,26 +16,26 @@ class BoardMapper:
         self.calibration_file = calibration_file
         self.warp_size = warp_size
         self.cell_px = warp_size // 8
-        # Quarter-turns of the board under the camera, 0..3. `order_corners`
-        # sorts the corners clockwise on screen and throws away which one is
-        # a1, so the naming has to be carried separately -- and it needs four
-        # values, not two: a camera beside the a-file sees the board rotated
-        # 90 degrees, which the old `black_at_bottom` flag could not express
-        # at all.
+
+
+
+
+
+
         self.rotation = int(rotation) % 4
         self.corners: list[tuple[int, int]] = []
         self.M: np.ndarray | None = None
         self.M_inv: np.ndarray | None = None
         self.dragging_idx: int | None = None
-        # Camera pose and the per-square piece predictions built from it. Both
-        # are lazy: the pose needs a frame size, and __init__ runs before any
-        # frame exists.
+
+
+
         self.pose: BoardPose | None = None
         self._projections = None
         self._pose_key: tuple | None = None
         self.load()
 
-    # ------------------------------------------------------------ persistence
+
     @property
     def black_at_bottom(self) -> bool:
         """Compatibility shim for the two-state world."""
@@ -66,14 +66,14 @@ class BoardMapper:
             self.corners = [(int(p[0]), int(p[1])) for p in points]
             if "rotation" in data:
                 self.rotation = int(data["rotation"]) % 4
-            else:                                    # calibration from before 4-way rotation
+            else:
                 self.rotation = 2 if bool(data["black_at_bottom"]) else 0
             self._compute()
             return True
         except Exception:
             return False
 
-    # ----------------------------------------------------------------- state
+
     @property
     def is_calibrated(self) -> bool:
         return self.M is not None
@@ -91,7 +91,7 @@ class BoardMapper:
         self.M_inv = cv2.getPerspectiveTransform(dst, src)
         self._invalidate_pose()
 
-    # ------------------------------------------------------------------- pose
+
     def _invalidate_pose(self) -> None:
         self.pose = None
         self._projections = None
@@ -112,12 +112,12 @@ class BoardMapper:
         from ..pieces.assign import build_projections
 
         pose = solve_board_pose(np.array(self.corners, dtype=np.float32), frame_shape)
-        # `order_corners` sorts clockwise *on screen*, which for a camera
-        # above the board is the opposite handedness from the board's own.
-        # That is a reflection, and no rotation can undo a reflection -- it
-        # mirrors the files, so a1 reads as h1 and the four rotations cannot
-        # express the board at all. The recovered pose already knows: if the
-        # camera comes out below the playing surface, the winding is flipped.
+
+
+
+
+
+
         if pose.ok and pose.height_sign < 0:
             mirrored = [self.corners[0], self.corners[3], self.corners[2], self.corners[1]]
             self._compute(np.array(mirrored, dtype=np.float32))
@@ -208,8 +208,8 @@ class BoardMapper:
         finally:
             self.rotation = previous
 
-        # Black should sit a good two ranks beyond White. Less than that and
-        # the armies are mixed enough that the answer is not trustworthy.
+
+
         return best if margin >= 2.0 else None
 
     def rotate(self, quarter_turns: int = 1) -> int:
@@ -232,7 +232,7 @@ class BoardMapper:
         if delete_file and os.path.exists(self.calibration_file):
             os.remove(self.calibration_file)
 
-    # ------------------------------------------------------------- transforms
+
     def warp_board(self, frame: np.ndarray | None) -> np.ndarray | None:
         if not self.is_calibrated or frame is None:
             return None

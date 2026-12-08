@@ -35,7 +35,7 @@ class LatticePointDetector:
         self.config = config or LapsConfig()
         self.classifier = classifier
 
-    # ------------------------------------------------------------- candidates
+
     def candidate_points(self, segments: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
         h, w = shape[:2]
         margin = 2
@@ -66,7 +66,7 @@ class LatticePointDetector:
                 seen[key] = p
         return np.array(list(seen.values()), dtype=np.float32)
 
-    # ------------------------------------------------------ patch preparation
+
     def _patch(self, gray: np.ndarray, point: np.ndarray) -> np.ndarray | None:
         size = self.config.patch
         half = size // 2
@@ -81,14 +81,14 @@ class LatticePointDetector:
         """Otsu on a patch rescaled to full dynamic range (Jassim & Altaani)."""
         p = patch.astype(np.float32)
         lo, hi = float(p.min()), float(p.max())
-        if hi - lo < 8.0:  # flat patch: no edge can live here
+        if hi - lo < 8.0:
             return np.zeros_like(patch, dtype=np.uint8)
         stretched = ((p - lo) * (255.0 / (hi - lo))).astype(np.uint8)
         stretched = cv2.GaussianBlur(stretched, (3, 3), 0)
         _, binary = cv2.threshold(stretched, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         return binary
 
-    # ------------------------------------------------------ geometric detector
+
     def _quadrant_score(self, binary: np.ndarray) -> float:
         """A lattice point has two dark and two light quadrants, diagonally paired."""
         size = binary.shape[0]
@@ -108,8 +108,8 @@ class LatticePointDetector:
             abs(means[0] - means[1]), abs(means[1] - means[2]),
             abs(means[2] - means[3]), abs(means[3] - means[0]),
         )
-        # Reward a large light/dark contrast between adjacent quadrants while the
-        # diagonal pairs stay in agreement.
+
+
         agreement = 1.0 - min(1.0, (diag_one + diag_two))
         return float(max(0.0, cross_gap) * agreement)
 
@@ -136,7 +136,7 @@ class LatticePointDetector:
         det = (gxx[window, window] * gyy[window, window] - gxy[window, window] ** 2).mean()
         return float(max(0.0, -det))
 
-    # -------------------------------------------------------------------- main
+
     def detect(self, image: np.ndarray, segments: np.ndarray) -> np.ndarray:
         """Return the accepted lattice points as an (N, 2) float array."""
         if len(segments) < 2:
@@ -161,7 +161,7 @@ class LatticePointDetector:
             quad_score = self._quadrant_score(binary)
             rhomboids = self._contour_quadrants(binary)
             if quad_score >= 0.35 and rhomboids >= 4:
-                accepted.append(point)          # geometric detector is confident
+                accepted.append(point)
             elif quad_score >= 0.12 or rhomboids >= 3:
                 undecided.append((point, binary))
 

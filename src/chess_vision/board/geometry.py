@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
-Segment = np.ndarray  # shape (4,) -> x1, y1, x2, y2
+Segment = np.ndarray
 
 
 def cross2(a: np.ndarray, b: np.ndarray) -> float:

@@ -65,7 +65,7 @@ class StillCamera:
     def read(self) -> tuple[bool, np.ndarray | None, int]:
         now = time.monotonic()
         if now < self._next:
-            # Pace a still source so the pipeline does not re-infer flat out.
+
             time.sleep(min(self._interval, self._next - now))
             now = time.monotonic()
         self._next = now + self._interval

@@ -47,8 +47,8 @@ class ClockPayload(BaseModel):
 
 
 class CapturePayload(BaseModel):
-    # A press is normally both "I have moved" and "your turn"; `press: false`
-    # asks only for the reading, which is what a retry wants.
+
+
     press: bool = True
 
 
@@ -62,8 +62,8 @@ def create_app(settings: Settings | None = None, pipeline: VisionPipeline | None
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        # Loading the model and opening the camera takes seconds; do it once,
-        # when the server comes up, not on the first request.
+
+
         if state["pipeline"] is None:
             state["pipeline"] = await asyncio.to_thread(VisionPipeline, settings)
         yield
@@ -85,14 +85,14 @@ def create_app(settings: Settings | None = None, pipeline: VisionPipeline | None
         return current
 
 
-    # ------------------------------------------------------------------ pages
+
     @app.get("/", include_in_schema=False)
     def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
 
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
-    # ----------------------------------------------------------------- stream
+
     @app.get("/stream.mjpg", include_in_schema=False)
     def stream() -> StreamingResponse:
         pipeline = get_pipeline()
@@ -101,7 +101,7 @@ def create_app(settings: Settings | None = None, pipeline: VisionPipeline | None
             last_index = -1
             while True:
                 if pipeline.frame_index == last_index:
-                    time.sleep(0.01)      # nothing new yet; do not re-send the frame
+                    time.sleep(0.01)
                     continue
                 last_index = pipeline.frame_index
                 payload = pipeline.jpeg()
@@ -133,7 +133,7 @@ def create_app(settings: Settings | None = None, pipeline: VisionPipeline | None
             return {"error": "no frame"}
         return StreamingResponse(iter([payload]), media_type="image/jpeg")
 
-    # -------------------------------------------------------------- live state
+
     @app.websocket("/ws")
     async def websocket_state(socket: WebSocket) -> None:
         await socket.accept()
@@ -151,10 +151,10 @@ def create_app(settings: Settings | None = None, pipeline: VisionPipeline | None
     def api_state() -> dict:
         return get_pipeline().snapshot()
 
-    # ------------------------------------------------------------- calibration
+
     @app.post("/api/board/auto-detect")
     async def api_auto_detect() -> dict:
-        # Detection is a few seconds of OpenCV work: keep the event loop free.
+
         return await asyncio.to_thread(get_pipeline().auto_calibrate)
 
     @app.post("/api/board/corner")
@@ -185,7 +185,7 @@ def create_app(settings: Settings | None = None, pipeline: VisionPipeline | None
         """Kept for older clients: half a turn."""
         return get_pipeline().rotate_board(2)
 
-    # -------------------------------------------------------------------- game
+
     @app.post("/api/game/reset")
     def api_reset_game() -> dict:
         return get_pipeline().reset_game()
@@ -209,7 +209,7 @@ def create_app(settings: Settings | None = None, pipeline: VisionPipeline | None
     def api_confidence(payload: ConfidencePayload) -> dict:
         return get_pipeline().set_confidence(payload.value)
 
-    # ------------------------------------------------------------------- clock
+
     @app.post("/api/clock/start")
     def api_clock_start() -> dict:
         get_pipeline().clock.start()

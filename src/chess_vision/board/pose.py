@@ -33,39 +33,39 @@ import numpy as np
 
 from .geometry import is_convex, polygon_area
 
-# Board corners in board space, in units of one square. Row i corresponds to
-# the caller's i-th image corner -- for BoardMapper, its `corners` list, the
-# same correspondence `_compute` uses to build M.
+
+
+
 OBJECT_POINTS = np.array(
     [[0.0, 0.0, 0.0], [8.0, 0.0, 0.0], [8.0, 8.0, 0.0], [0.0, 8.0, 0.0]],
     dtype=np.float32,
 )
 
-# Used when the vanishing points are too near parallel to give a focal length,
-# which happens exactly when the board is fronto-parallel -- and then there is
-# no parallax for the focal length to matter to.
+
+
+
 FALLBACK_FOCAL_RATIO = 0.9
-# A vanishing point further than this (in units of the frame's long side) is a
-# point at infinity for our purposes: that grid direction is parallel in the
-# image, the focal constraint it carries is numerically worthless, and the
-# analytic solution returns confident nonsense.
+
+
+
+
 MAX_VANISHING_DISTANCE = 12.0
-# Refinement band around the analytic focal. The search is a cross-check, not
-# a substitute: where the closed form is degenerate the fit landscape is flat
-# in that direction too, so a free search just fits noise confidently.
+
+
+
 FOCAL_REFINE_SPAN = 1.25
 FOCAL_SEARCH_STEPS = 21
-# IPPE can return a huge finite rvec rather than NaN on a degenerate quad.
+
 MAX_ROTATION_NORM = 7.0
 MAX_TRANSLATION_SQ = 1.0e4
-# Gate on the corner fit, as a fraction of the frame. Generous on purpose: a
-# *correct* pose whose focal length is off by 1.6x still reprojects at ~13px,
-# and the focal is a fallback guess whenever a board edge happens to be
-# axis-aligned in the image. A tighter gate rejects good poses.
+
+
+
+
 MAX_REPROJECTION_RATIO = 0.015
 MIN_BOARD_AREA_PX = 400.0
-# The two IPPE solutions must be clearly separated, or the mirror ambiguity is
-# unresolved and anything above the plane would be a guess.
+
+
 MIN_SOLUTION_RATIO = 1.15
 
 
@@ -77,9 +77,9 @@ class BoardPose:
     rvec: np.ndarray
     tvec: np.ndarray
     focal: float
-    focal_recovered: bool          # False means FALLBACK_FOCAL_RATIO was used
+    focal_recovered: bool
     reprojection_px: float
-    height_sign: float             # +1 or -1: which way is up, off the board
+    height_sign: float
     ok: bool
 
     @property
@@ -131,8 +131,8 @@ def _vanishing_points(quad: np.ndarray) -> tuple[np.ndarray | None, np.ndarray |
         return np.array([point[0] / point[2], point[1] / point[2]])
 
     return (
-        meet(quad[0], quad[1], quad[3], quad[2]),   # along the file axis
-        meet(quad[0], quad[3], quad[1], quad[2]),   # along the rank axis
+        meet(quad[0], quad[1], quad[3], quad[2]),
+        meet(quad[0], quad[3], quad[1], quad[2]),
     )
 
 
@@ -222,18 +222,18 @@ def solve_board_pose(quad: np.ndarray, frame_shape) -> BoardPose:
         return _unusable(frame_shape)
 
     span = max(width, height)
-    # Closed form and search are both candidates, and the corner fit decides
-    # between them. The closed form is exact when it applies but returns a
-    # confident wrong answer near its degeneracies, and those are exactly the
-    # cases its own preconditions do not catch -- so never trust it unchecked.
+
+
+
+
     analytic = focal_from_quad(quad, width, height)
     recovered = analytic is not None and 0.25 * span <= analytic <= 8.0 * span
     if recovered:
         focal = refine_focal(quad, width, height, analytic)
     else:
-        # A grid direction is parallel in the image, so the focal length is not
-        # observable. Guess it. That direction also has no foreshortening, so
-        # it is the direction where a wrong focal costs least.
+
+
+
         focal = FALLBACK_FOCAL_RATIO * span
 
     K = _intrinsics(focal, width, height)
@@ -257,8 +257,8 @@ def solve_board_pose(quad: np.ndarray, frame_shape) -> BoardPose:
             return _unusable(frame_shape)
 
     rvec, tvec = rvecs[best], tvecs[best]
-    # OpenCV returns NaN -- or a huge finite rotation -- rather than raising,
-    # when the quad is degenerate for IPPE.
+
+
     if not (np.isfinite(rvec).all() and np.isfinite(tvec).all()):
         return _unusable(frame_shape)
     if np.linalg.norm(rvec) > MAX_ROTATION_NORM or np.linalg.norm(tvec) > MAX_TRANSLATION_SQ:
@@ -282,8 +282,8 @@ def solve_board_pose(quad: np.ndarray, frame_shape) -> BoardPose:
         height_sign=height_sign,
         ok=True,
     )
-    # The board must be in front of the camera, the fit tight, and the camera
-    # clear of the playing surface.
+
+
     if float(tvec[2, 0]) <= 0.0 or error > max_error or pose.elevation_deg <= 1.0:
         return _unusable(frame_shape)
     return pose

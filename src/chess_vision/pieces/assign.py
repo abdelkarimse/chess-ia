@@ -36,7 +36,7 @@ import numpy as np
 from ..board.pose import BoardPose, vertical_offsets
 from .shapes import PIECE_TYPES
 
-# Points sampled around the base and apex discs to get a silhouette box.
+
 _RING = 16
 _APEX_RADIUS_RATIO = 0.6
 
@@ -45,14 +45,14 @@ _APEX_RADIUS_RATIO = 0.6
 class SquareProjections:
     """Predicted image box for every (piece type, square). Built once per lock."""
 
-    boxes: np.ndarray        # (7, 64, 4) xyxy; row 0 unused, indexed by piece_type
-    heights: np.ndarray      # (7, 64)    predicted box height in pixels
-    sigma: np.ndarray        # (64,)      local square size in pixels
+    boxes: np.ndarray
+    heights: np.ndarray
+    sigma: np.ndarray
 
     @property
     def ok(self) -> bool:
-        # Row 0 is deliberately unused: the array is indexed by chess piece
-        # type, which starts at 1.
+
+
         return bool(np.isfinite(self.boxes[1:]).all())
 
 
@@ -60,7 +60,7 @@ class SquareProjections:
 class SquareAssignment:
     square: chess.Square | None
     cost: float
-    fit: float               # exp(-cost), a geometric plausibility in (0, 1]
+    fit: float
     occluded: bool
 
 
@@ -81,9 +81,9 @@ def build_projections(mapper, pose: BoardPose, shapes) -> SquareProjections | No
     boxes = np.full((7, 64, 4), np.nan, dtype=np.float32)
     heights = np.zeros((7, 64), dtype=np.float32)
 
-    # Exact, plane-only: where each square's outline lands in the image.
-    # M_inv is in warped-canvas pixels, so board coordinates (which are in
-    # units of one square) have to be scaled by the cell size first.
+
+
+
     import cv2
 
     cell = float(mapper.cell_px)
@@ -92,7 +92,7 @@ def build_projections(mapper, pose: BoardPose, shapes) -> SquareProjections | No
         canvas = np.asarray(points_uv, dtype=np.float32).reshape(1, -1, 2) * cell
         return cv2.perspectiveTransform(canvas, mapper.M_inv).reshape(-1, 2)
 
-    # Local square size in pixels, so a cost in pixels can be read in squares.
+
     corners_uv = np.concatenate(
         [centres + np.array(d, dtype=np.float32) for d in ((-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5))]
     )
@@ -116,7 +116,7 @@ def build_projections(mapper, pose: BoardPose, shapes) -> SquareProjections | No
         ).reshape(-1, 2)
 
         base_px = to_image(base_uv).reshape(64, _RING, 2)
-        # Apex ring: exact plane position, raised by the pose's vertical offset.
+
         apex_plane = to_image(apex_uv).reshape(64, _RING, 2)
         rise = vertical_offsets(pose, apex_uv, height).reshape(64, _RING, 2)
         apex_px = apex_plane + rise
@@ -182,13 +182,13 @@ def build_cost_matrix(detections, projections, cfg, tracked_board=None) -> np.nd
     )
 
     for i, d in enumerate(detections):
-        predicted = projections.boxes[d.piece_type]          # (64, 4)
-        predicted_height = projections.heights[d.piece_type]  # (64,)
+        predicted = projections.boxes[d.piece_type]
+        predicted_height = projections.heights[d.piece_type]
 
         observed_height = max(float(d.y2 - d.y1), 1.0)
-        # How much of the expected piece is actually visible. Near 1 the bottom
-        # edge is a real base contact; small means something is in the way, and
-        # then the top of the box is the honest measurement.
+
+
+
         visible = np.clip(observed_height / predicted_height, 0.0, 1.0)
         bottom_weight = cfg.foot_weight * visible * visible
         if occluded[i]:
@@ -207,15 +207,15 @@ def build_cost_matrix(detections, projections, cfg, tracked_board=None) -> np.nd
             + bottom_weight * _huber(bottom, cfg.huber_delta)
         )
         if d.piece_type == chess.KNIGHT:
-            # A knight's head leans off its axis by up to a third of a square
-            # and we do not model which way it faces.
+
+
             geometric *= cfg.knight_scale
 
         row = geometric + cfg.conf_weight * (1.0 - confidence[i])
-        # One-sided: a box taller than predicted means two pieces merged or a
-        # gross mislocalisation. A shorter one just means occlusion, which the
-        # bottom weight already handles -- penalising it twice would push a
-        # legitimately hidden piece over the limit into "unassigned".
+
+
+
+
         row = row + cfg.size_weight * np.maximum(
             0.0, np.log(observed_height / predicted_height)
         )

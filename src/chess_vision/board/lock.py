@@ -34,12 +34,12 @@ from .refine import board_fit
 
 
 class LockState(str, Enum):
-    VERIFYING = "verifying"     # checking a calibration loaded from disk
-    SEARCHING = "searching"     # no usable quad
-    LOCKING = "locking"         # found one, collecting agreement
+    VERIFYING = "verifying"
+    SEARCHING = "searching"
+    LOCKING = "locking"
     LOCKED = "locked"
-    LOST = "lost"               # was locked, validation failing, re-detecting
-    MANUAL = "manual"           # the user placed the corners; hands off
+    LOST = "lost"
+    MANUAL = "manual"
 
 
 STATUS = {
@@ -60,8 +60,8 @@ class BoardLock:
         self.config = config or LockConfig()
         self.mapper = mapper
         self.detector = detector
-        self._on_commit = on_commit      # called after the mapper actually moves
-        self._on_state = on_state        # called when the state changes
+        self._on_commit = on_commit
+        self._on_state = on_state
 
         self.state = LockState.SEARCHING
         self.fit = float("-inf")
@@ -78,10 +78,10 @@ class BoardLock:
         self._frame_source = None
 
         if self.mapper.is_calibrated:
-            # Loaded from disk: plausible, but not yet evidence.
+
             self.state = LockState.VERIFYING
 
-    # ------------------------------------------------------------- lifecycle
+
     def start(self, frame_source) -> None:
         """`frame_source()` returns the latest frame, or None."""
         if self._running or not self.config.enabled:
@@ -96,7 +96,7 @@ class BoardLock:
         if self._thread is not None:
             self._thread.join(timeout=2.0)
 
-    # ----------------------------------------------------------------- state
+
     def _set_state(self, state: LockState) -> None:
         if state is self.state:
             return
@@ -134,7 +134,7 @@ class BoardLock:
             "last_locked_at": self.last_locked_at,
         }
 
-    # ------------------------------------------------------------------ loop
+
     def _loop(self) -> None:
         while self._running:
             frame = None
@@ -148,7 +148,7 @@ class BoardLock:
 
             try:
                 delay = self._step(frame)
-            except Exception as exc:        # a background thread must not die
+            except Exception as exc:
                 print(f"[lock] {type(exc).__name__}: {exc}")
                 delay = self.config.detect_period_s
             time.sleep(delay)
@@ -159,7 +159,7 @@ class BoardLock:
             state = self.state
 
         if state is LockState.MANUAL:
-            # Still report a score, but never act on it.
+
             if self.mapper.is_calibrated:
                 self.fit = board_fit(frame, np.array(self.mapper.corners, np.float32))
             return cfg.validate_period_s
@@ -184,8 +184,8 @@ class BoardLock:
                 self._history.append(quad)
                 self._set_state(LockState.LOCKED)
                 return cfg.validate_period_s
-            # Keep drawing the old grid while we look for a better one, but
-            # never delete the file: the user's calibration is theirs.
+
+
             self._set_state(LockState.SEARCHING)
         return 0.0
 

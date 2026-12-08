@@ -6,381 +6,466 @@ pieces are recognised and placed from any angle, the game is followed move by
 move, and an engine says what each side should play.
 
 The board is watched continuously. The *game* is not: a move is read when you
-press the clock, and only then — see *Reading on a press*.
+press the clock, and only then — see **Reading on a Press**.
 
 One pipeline, one front-end: a browser interface.
 
-```
+```bash
 chess-vision web        # browser UI at http://127.0.0.1:8000  (default)
 chess-vision detect photo.jpg --out marked.jpg
 ```
 
-## The interface
+## System Overview
 
 ```
-┌─ Chess Vision ───────────────── 24.1 fps · 32 pieces · stockfish ─┐
-│ CAMERA                      │ SIMULATION        [Detected][Game]  │
-│ ┌─────────────────────────┐ │ ┌─────────────────────────────────┐ │
-│ │   live frame + 8x8 grid │ │ │ ▌  flat board, best-move arrows │ │
-│ │   + piece boxes         │ │ │ ▌                               │ │
-│ └─────────────────────────┘ │ └─────────────────────────────────┘ │
-│ ┌ BLACK  4:21 ┬ WHITE 5:02 ┐ │  White  e4   +0.35                  │
-│ └─────────────┴────────────┘ │  Black  e5   +0.41                  │
-│ [Auto-detect][Corners][Flip] │  [Analyze position][New game]       │
-│ [Start clock][Press & read]  │                                     │
-└──────────────────────────────┴─────────────────────────────────────┘
-  Read on press: e4.                       read e4 from 5 frames · conf 0.38
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                           CHESS VISION ARCHITECTURE                         │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  ┌──────────────┐     ┌──────────────┐     ┌──────────────┐                │
+│  │   CAMERA     │────▶│  PIPELINE    │────▶│    WEB UI    │                │
+│  │  (Threaded   │     │  (Background │     │  (FastAPI +  │                │
+│  │   Camera)    │     │   Thread)    │     │   MJPEG/WS)  │                │
+│  └──────────────┘     └──────┬───────┘     └──────────────┘                │
+│                              │                                              │
+│              ┌───────────────┼───────────────┐                              │
+│              ▼               ▼               ▼                              │
+│       ┌────────────┐ ┌────────────┐ ┌────────────┐ ┌────────────┐         │
+│       │Board Lock  │ │Piece Det.  │ │  Tracker   │ │   Engine   │         │
+│       │(separate   │ │(YOLO)      │ │(EMA smooth)│ │(Stockfish) │         │
+│       │ thread)    │ │            │ │            │ │            │         │
+│       └────────────┘ └────────────┘ └────────────┘ └────────────┘         │
+│              │               │               │                              │
+│              ▼               ▼               ▼                              │
+│       ┌────────────────────────────────────────────┐                       │
+│       │           BOARD MAPPER                     │                       │
+│       │  • Homography (pixels ↔ warped board)      │                       │
+│       │  • Camera Pose (3D)                        │                       │
+│       │  • Square Projections (piece boxes)        │                       │
+│       └────────────────────────────────────────────┘                       │
+│                              │                                              │
+│              ┌───────────────┼───────────────┐                              │
+│              ▼               ▼               ▼                              │
+│       ┌────────────┐ ┌────────────┐ ┌────────────┐                         │
+│       │  Detector  │ │  Assign    │ │   Moves    │                         │
+│       │  (SLID/    │ │ (Global    │ │ (Legal     │                         │
+│       │   LAPS/    │ │  LAPJV)    │ │  Match)    │                         │
+│       │   CPS)     │ │            │ │            │                         │
+│       └────────────┘ └────────────┘ └────────────┘                         │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-A white, two-pane layout.
+**Key Architectural Decision**: The board is tracked continuously on its own
+thread (`BoardLock`), validating the homography at ~2 Hz using a fast
+`board_fit` score. Piece detection runs **only on demand** — when the player
+presses the clock — via `capture_move()`. This eliminates drift between moves
+and avoids the fundamental problem of continuous tracking: a hand in the wrong
+place for a second creates phantom moves that corrupt the entire game state.
 
-**Left — Camera.** The live frame with the detected 8×8 grid drawn over it,
-piece boxes labelled with the square they map to, and a two-sided chess clock
-with Fischer increment underneath.
+## Module Architecture
 
-The board is found and held automatically — see *Keeping the board* below. The
-controls are overrides: *Auto-detect board* forces a fresh search, *Pick 4
-corners* lets you place them yourself (which pins the board until you clear
-it), *Rotate* turns the board a quarter turn if the automatic guess is wrong.
-A corner can be dragged at any time. The calibration is saved to
-`board_corners.npz`, and on the next run it is **checked against the camera
-before it is trusted** rather than assumed still valid.
+| Module | File | Responsibility | Interface |
+|--------|------|----------------|-----------|
+| **Pipeline** | `pipeline.py` | Main loop, state coordination, move capture | `VisionPipeline` |
+| **Camera** | `camera.py` | Frame grabbing (threaded live / still replay) | `FrameSource` |
+| **Board Lock** | `board/lock.py` | Continuous board validation & re-detection | `BoardLockProtocol` |
+| **Board Detector** | `board/detector.py` | SLID → LAPS → CPS geometric pipeline | `BoardDetectorProtocol` |
+| **Board Mapper** | `board/mapper.py` | Homography, pose, square projections | `BoardMapperProtocol` |
+| **Piece Detector** | `pieces/detector.py` | YOLO inference, base-point anchoring | `PieceDetectorProtocol` |
+| **Assignment** | `pieces/assign.py` | Global square assignment (LAPJV) | internal |
+| **Tracker** | `game/tracker.py` | EMA smoothing, reference image, diffs | `TrackerProtocol` |
+| **Move Matcher** | `game/moves.py` | Legal move selection from observations | internal |
+| **Engine** | `game/engine.py` | Stockfish UCI / material fallback | `EngineProtocol` |
+| **Clock** | `game/clock.py` | Two-sided clock with Fischer increment | `ClockProtocol` |
+| **Web Server** | `web/server.py` | FastAPI: MJPEG, WebSocket, REST endpoints | — |
+| **Config** | `config.py` | All tunable constants (frozen dataclasses) | `Settings` |
+| **Interfaces** | `interfaces.py` | Protocol definitions for all components | Protocols |
 
-*Press & read* is both halves of a clock press: it stops your clock and reads
-the move you just made — see *Reading on a press*.
+## Data Flow
 
-**Right — Simulation.** A flat 8×8 canvas showing either the position the
-camera currently sees (*Detected*) or the game the tracker has been following
-(*Game*), with an evaluation bar, the best move for each side drawn as an arrow,
-the principal variation, and the FEN. Arrows are drawn only while the canvas is
-showing the exact position the engine analysed.
-
-Keyboard: `space` analyse, `a` auto-detect, `c` pick corners, `f` rotate,
-`p` press the clock, `m` mute.
-
-**Sound.** The websocket carries state rather than events, so every cue is a
-transition between two consecutive snapshots: a piece landing, a capture,
-castling, check, a clock press, a shutter when a press reads the board, one
-tick a second through the last ten, a single warning at thirty, a flag, the
-board locking on, the engine answering, and a failure. Opening the page is silent — the first snapshot only seeds the
-comparison, it never replays the game so far.
-
-Nothing is loaded from disk: each cue is synthesised in the browser
-(`static/sound.js`), a knock being a noise burst through a bandpass filter and
-a warning a shaped sine. Browsers refuse to start audio before the user has
-interacted with the page, so the context is armed on the first click or
-keypress; the speaker button in the top bar mutes, and the choice is
-remembered.
-
-## Keeping the board
-
-Finding the board once is not the problem; *staying* right is. A calibration
-written yesterday against a camera that has since been nudged reads the wrong
-squares silently, and the move tracker will invent moves from it. So the board
-is watched rather than set (`board/lock.py`), on its own thread, at two very
-different costs:
-
-| | cost | when |
-| --- | --- | --- |
-| **Validate** `refine.board_fit` scores the quad already in use | ~6 ms | twice a second, always |
-| **Detect** the full geometric pipeline | 0.7–2.5 s | only when validation falls away |
-
-`board_fit` warps the quad into a padded canvas and reuses the grid-lock's own
-checkerboard-parity score. On synthetic boards, empty and populated, tilt 0.05
-to 0.50, a correct quad scores **0.96–0.99**, a 20 px error at most **0.07**,
-and a quad slid one whole square at most **0.28** — so the states separate
-cleanly:
+### Main Loop (Frame Processing)
 
 ```
-verifying -> a saved calibration is being checked, not trusted
-searching -> "Looking for the board..."
-locking   -> found one, waiting for consecutive detections to agree
-locked    -> "Board locked."
-lost      -> "Board moved -- re-locking..."   (grid still drawn, moves paused)
-manual    -> you placed the corners; nothing automatic touches them
+Camera.read() ──▶ frame
+     │
+     ▼
+Pipeline._loop() ──────────────────────────────────▶ annotate frame
+     │                                                (grid + piece boxes)
+     │
+     ├─▶ BoardLock._latest_frame() ──▶ validates board (separate thread)
+     │
+     ├─▶ BoardMapper.ensure_pose() ──▶ camera pose + square projections
+     │
+     └─▶ (no piece detection between presses!)
 ```
 
-Two safety properties are worth naming. **Reading a move is gated on
-`locked`**, so a bumped camera can no longer inject a phantom move — `lost`
-keeps drawing the grid, because a hand crossing the board must not blank the
-UI, but a press made while it is unsure is refused and says so. And **the lock never deletes `board_corners.npz`**; only your
-own Clear button does.
-
-Corner updates go through a 2 px deadband. Moving the mapper rebuilds the warp,
-which invalidates the tracker's reference image — a stream of sub-pixel
-corrections would keep resetting it and move detection would quietly stop.
-
-Between presses that reference is carried across the rebuild rather than
-re-seeded (`tracker.reset()` would otherwise clear it along with the EMA). It
-is the only record of where the pieces started; a couple of pixels out of
-register costs some diff noise, and having none at all costs the signal
-outright.
-
-## Reading on a press
-
-Following the board every frame is the harder problem, and it fails in the
-least recoverable way. A hand resting in the wrong place for a second, or two
-pieces touched before either is let go, and the tracker commits a move nobody
-played — and from then on every real move is matched against a position the
-game is no longer in. That is why there is no continuous mode here any more.
-
-Instead the game borrows the punctuation it already has. The player moves a
-piece and presses the clock, and **that press is the moment the camera is
-believed**. Nothing follows the board in between, so nothing can drift in
-between. One button, `p`, or the *Press & read* control:
+### Board Lock (Continuous Validation)
 
 ```
-you move a piece  ->  [Press & read]  ->  clock passes over, move appears
+BoardLock._loop()  (separate thread, ~2 Hz when locked)
+     │
+     ├─▶ VERIFYING ──▶ board_fit(score) ──▶ ≥ lock_fit ──▶ LOCKED
+     │
+     ├─▶ LOCKED ──▶ board_fit(score)
+     │     │                    ├─▶ ≥ good_fit ──▶ reset bad streak
+     │     │                    └─▶ < lost_fit (4x) ──▶ LOST ──▶ DETECT
+     │     │
+     │     └─▶ LOST ──▶ full detector (0.7-2.5s) ──▶ consensus ──▶ LOCKED
+     │
+     └─▶ MANUAL ──▶ user placed corners, never auto-touched
 ```
 
-The board itself is still watched continuously — `board/lock.py` validates the
-quad twice a second and re-detects when it slips, exactly as before. It is the
-*game* that is only read on demand, so the piece detector runs between presses
-at `idle_detect_hz` (2 Hz, purely to keep the *Detected* pane honest) instead
-of on every frame. Set it to 0 and the detector runs only when you press.
-
-Four gates still apply: the board must be calibrated, the lock must say
-`locked` or `manual`, the move must be legal, and it must explain the pixels
-that changed. What the press buys is that it can afford to be careful,
-because it happens twice a minute instead of thirty times a second:
-
-* **It votes over several frames.** `settle_frames` (5) fresh frames are each
-  detected and assigned, and a square counts as occupied only if most of them
-  said so. The agreement is then folded into the confidence — a piece seen in
-  three frames of five arrives at 60% of its detector confidence, so it is
-  already demoted in the move matcher, the king tiebreak and the engine's
-  position without any of them needing a new threshold.
-* **It reads the board as it is at the press**, pulling frames straight from
-  the camera rather than taking whatever the loop last looked at.
-* **It tries twice.** A press that reports nothing at all is worse than one
-  that reports a doubt, so a failed reading gets one looser attempt
-  (`relaxed_diff_scale`, `relaxed_min_gain`) and is reported as *low
-  confidence* rather than as success.
-* **It does not pass the clock on a failure.** The clock follows the game, so
-  passing it over a move that was not read would leave the two disagreeing
-  about whose turn it is. Nothing read means nothing changes: press again.
-* **It keeps the evidence.** `GET /capture.jpg` is the exact frame the last
-  press was read from, boxes and grid included, which is how a misread gets
-  diagnosed rather than argued about.
-
-The "before" half of the comparison is free: the reference image is taken the
-instant a move commits, which is the same moment the next turn starts.
-
-## Where a piece is standing
-
-A homography maps the board *plane*. Pieces stand above it, so from anywhere
-but straight down the bottom of a piece's box is not where its square is. The
-old code took the box's bottom-centre, lifted it by a fixed fraction of the box
-width, and pushed that one point through the homography.
-
-Instead, the camera pose is recovered from the four corners (`board/pose.py`)
-and used to predict, for every (piece type, square) pair, the box that piece
-*would* occupy if it stood there. Assignment is then a global one — a
-rectangular linear assignment over all 64 squares (`pieces/assign.py`, via
-`lap.lapjv`, 0.03 ms) — so two pieces can never claim the same square and a
-detection nothing supports is left unassigned instead of overwriting something
-real.
-
-Three details carry most of the benefit:
-
-* **No calibration is needed.** A chessboard is a square in perspective and its
-  two grid directions are orthogonal, so their vanishing points give the focal
-  length from the single view. Where that is degenerate — a board edge parallel
-  in the image, so one vanishing point is at infinity — the focal is guessed
-  instead, because that is also the direction with no foreshortening to get
-  wrong.
-* **The base comes from the homography, only the rise from the pose.** The
-  plane mapping is exact whatever the focal length, while the pose is pinned
-  only at the four corners. Anchoring the predicted box to the exact base cuts
-  worst-case apex error from 0.69 squares to 0.20, and to 0.00 whenever the
-  focal was recovered rather than guessed.
-* **The bottom edge is weighted by how much of the piece is visible.** It is
-  the most informative edge right up until a piece in front hides it, and then
-  it is actively misleading — the box bottom becomes the occluder's top. The
-  weight scales with the visible fraction, which handles both regimes without a
-  threshold to tune.
-
-Piece dimensions live in `pieces/shapes.py` in millimetres, scaled by one knob,
-`square_mm` (default 57). A FIDE king is 95–102 mm on a 50–65 mm square, so it
-stands about **1.7 squares** tall — assuming 1.0 would under-predict the apex by
-40%, which is worse than not modelling height at all.
-
-### Which way round is the board?
-
-Orientation used to be one bool, `black_at_bottom`. That cannot express a
-camera sitting beside the board, which sees it rotated 90°, and there was no
-control that could fix it. It is now a quarter-turn count, 0–3, inferred from
-where each army sits once the board is warped flat (`BoardMapper.infer_rotation`).
-It returns nothing rather than guessing when the armies are too intermingled to
-call — a ten-piece endgame, typically — so a wrong flip never happens silently.
-
-`order_corners` sorts the corners clockwise *on screen*, which for a camera
-above the board is the opposite handedness from the board's own. That is a
-reflection, and no rotation undoes a reflection: it mirrors the files, so a1
-reads as h1. The recovered pose already knows — if the camera comes out below
-the playing surface, the winding is flipped — so the corner order is
-canonicalised before the rotation is applied.
-
-## Board detection
-
-The detector implements Czyzewski, Laskowski & Wasik, *Chessboard and chess
-piece recognition with the support of neural networks*
-([arXiv:1708.03898](https://arxiv.org/abs/1708.03898)). It runs the paper's
-three sub-processes, iterating on a cropped and re-warped image until the error
-rate `E = 1 − A_F/A_0` falls below a threshold:
-
-| Stage | File | What it does |
-| --- | --- | --- |
-| **SLID** | `board/slid.py` | *Boosting*: four CLAHE variants (low light, overexposure, underexposure, blur) each through Canny. *Grouping*: union-find over the paper's linking function, `γ = ¼(x₁+x₂+y₁+y₂)`, `Δ = t_Δ(a+b)`, `t_Δ = p·ω`, `ω = (π/2)·A^(−1/4)`. *Merging*: one Huber-fitted segment per group. |
-| **LAPS** | `board/laps.py` | Every line intersection becomes a 21×21 patch: modified Otsu, then the geometric four-rhomboid test. Patches it cannot resolve fall through to a saddle-point response. |
-| **CPS** | `board/cps.py` | Clusters the lattice points, estimates `α = √(A_G)/7`, and maximises the paper's density function `P(F) = (L⁴/A_F²)·W₃(k)·W₅(l)` over candidate frames. |
-| **Grid lock** | `board/refine.py` | Snaps the frame onto the exact playing surface. |
-
-Three places depart from a literal reading of the paper, each for a reason the
-paper's own figures show:
-
-* **Line families come from vanishing-point RANSAC, not an angle window.** A
-  chessboard's diagonals thread plenty of lattice points, and under perspective
-  no angle window separates them from grid lines. Lines of one grid direction
-  are concurrent; diagonals join neither pencil.
-* **Frames are built from the outermost lines of each family.** LAPS accepts
-  X-junctions, so it finds the *inner* 7×7 lattice and never the board edge —
-  exactly as the paper notes. Maximising `P(F)` alone then collapses the frame
-  onto the piece-free middle of a populated board, because `L⁴/A_F²` rewards
-  density. Coverage decides first, `P(F)` breaks ties.
-* **The grid lock replaces "expand the detected grid outward".** It warps the
-  frame into a padded canvas and fits a 9-line comb on three signals: every line
-  on gradient energy, every midpoint *off* it (which rules out a comb that skips
-  every other grid line), and the 64 cells alternating light and dark while the
-  ring of cells just outside does not (which pins the comb to the board edge
-  rather than letting it slide onto the decorative rim).
-
-The CNN the paper trains on LATCHESS21 is not shipped — those weights are not
-part of this repository. `LatticePointDetector` takes a `classifier` callable if
-you have one; without it the saddle-point response stands in.
-
-`board/segmenter.py` is a fallback for when the geometry fails outright: a
-YOLO-World box into SAM, then the same grid lock.
-
-### Accuracy
-
-Three benchmarks, none of which needs a camera, model weights or a network.
-
-**`tools/benchmark_assignment.py`** — the one that matters. It renders boards
-with a real 3-D camera, hands the *ground-truth* boxes to each mapping method
-(so the geometry is isolated from the detector's own errors) and counts correct
-squares over 7 elevations × 5 azimuths × 3 rolls × 2 noise levels × 3
-positions:
+### Capture Move (On-Demand Reading)
 
 ```
- elevation   pieces   old anchor   pose+assign
-       75°     1860        99.1%        100.0%
-       45°     1860        70.6%        100.0%
-       25°     1854        66.5%        100.0%
-       12°     1691        48.2%         99.4%
-
-   overall    12833        71.9%         99.9%
+POST /api/game/capture (clock press)
+     │
+     ▼
+capture_move() ──▶ _vote_over_frames(settle_frames=5, timeout=2s)
+     │                    │
+     │                    ├─▶ Pull fresh frames from camera
+     │                    ├─▶ Run piece detector on each
+     │                    ├─▶ Map detections → squares (global assignment)
+     │                    └─▶ Consolidate votes (majority wins)
+     │
+     ├─▶ Square diffs vs reference image
+     │
+     ├─▶ match_best_legal_move() ──▶ scored legal moves
+     │     │
+     │     ├─▶ diff_threshold=14.0 ──▶ if move found: COMMIT
+     │     │
+     │     └─▶ relaxed pass (threshold×0.55, min_gain=2.0) ──▶ LOW CONFIDENCE
+     │
+     └─▶ _commit_move() ──▶ push to board, pass clock, capture new reference
 ```
 
-**`tools/benchmark_board3d.py`** — board corners with *solid* pieces, which
-hide the board edges the geometric detector needs. Every quad it produces is
-either accurate to within 0.14 squares or scored low enough that the lock
-rejects it; the one hard case (a low camera over a full board, 1.27 squares
-out) scores 0.008 and is refused rather than locked onto. That case is what the
-trained corner model below is for.
+## Key Design Decisions & Trade-offs
 
-**`tools/benchmark_detector.py`** renders boards with known corners — empty and
-populated, tilted, rotated, blurred, under harsh light, with dark and pale rims
-— and measures the corner error. No camera or model weights needed:
+| Decision | Rationale | Trade-off |
+|----------|-----------|-----------|
+| **Press-based reading** | Uses game's existing punctuation; no hand-timing required; drift impossible between moves | Requires physical clock or UI button; 2-3s per move |
+| **BoardLock separate thread** | Validates board at 2 Hz (cheap `board_fit`); re-detects only when lost | Extra thread complexity; must not invalidate tracker reference |
+| **Global assignment (LAPJV)** | Guarantees: 1 piece per square, unsupported detections dropped | Slightly slower than greedy; requires camera pose |
+| **Camera pose from corners** | No calibration needed; chessboard geometry gives focal length | Fails when board edge is image-parallel (fallback used) |
+| **Base from homography, rise from pose** | Homography exact on plane; pose only for vertical offset | Pose errors affect height only; base always correct |
+| **Bottom-edge weighting by visibility** | Handles occlusion without thresholds | Requires piece dimensions (1 knob: `square_mm`) |
+| **Reference image carried across grid rebuild** | Preserves "before" picture for move diff | Sub-pixel drift adds diff noise |
+| **Frozen dataclass config** | Immutable, thread-safe, single source of truth | Must use `replace()` for overrides |
+| **Protocol interfaces** | Enables testing with mocks; plugin pattern for detectors | Slight indirection; structural subtyping only |
 
+## API Contracts
+
+### REST Endpoints
+
+| Method | Path | Request | Response |
+|--------|------|---------|----------|
+| `GET` | `/` | — | HTML interface |
+| `GET` | `/stream.mjpg` | — | MJPEG stream (multipart/x-mixed-replace) |
+| `GET` | `/snapshot.jpg` | — | High-quality JPEG frame |
+| `GET` | `/capture.jpg` | — | Frame from last press reading |
+| `GET` | `/api/state` | — | Full state JSON (see below) |
+| `WS` | `/ws` | — | State pushed at 8 Hz (configurable) |
+| `POST` | `/api/board/auto-detect` | — | `{found, corners, method, rotation, elapsed_s, stages}` |
+| `POST` | `/api/board/corner` | `{x, y}` | `{corners, count}` |
+| `POST` | `/api/board/corner/move` | `{index, x, y, persist}` | `{corners}` |
+| `POST` | `/api/board/corners` | `{points[4][2], rotation?}` | `{corners}` |
+| `POST` | `/api/board/clear` | — | `{calibrated: false}` |
+| `POST` | `/api/board/rotate` | `{quarter_turns?}` | `{rotation, corner_labels}` |
+| `POST` | `/api/board/flip` | — | `{rotation, corner_labels}` (half turn) |
+| `POST` | `/api/game/reset` | — | `{fen}` |
+| `POST` | `/api/game/capture` | `{press: true}` | `{committed, san, uci, relaxed, frames, pieces, fen, at}` |
+| `POST` | `/api/analyze` | `{depth?}` | `{white[], black[], fen, board_fen, at, engine}` |
+| `POST` | `/api/settings/confidence` | `{value: 0.1-0.9}` | `{confidence}` |
+| `POST` | `/api/clock/start` | — | `{white_ms, black_ms, turn, running, flagged}` |
+| `POST` | `/api/clock/pause` | — | `{white_ms, black_ms, turn, running, flagged}` |
+| `POST` | `/api/clock/press` | — | `{white_ms, black_ms, turn, running, flagged}` |
+| `POST` | `/api/clock/reset` | `{base_seconds?, increment_seconds?}` | `{white_ms, black_ms, turn, running, flagged}` |
+
+### State JSON (`/api/state` and WebSocket)
+
+```json
+{
+  "fps": 24.1,
+  "frame_index": 1523,
+  "detections": 32,
+  "pieces": [
+    {"square": "e4", "symbol": "P", "confidence": 0.92}
+  ],
+  "board": {
+    "calibrated": true,
+    "corners": [[100,60], [900,90], [960,640], [60,600]],
+    "corner_labels": ["a1","h1","h8","a8"],
+    "grid": [[[x,y],[x,y]], ...],
+    "black_at_bottom": false,
+    "rotation": 0,
+    "detecting": false,
+    "lock": {"state": "locked", "fit": 0.97, "method": "slid-laps-cps"},
+    "pose": {"elevation_deg": 45.2, "focal_recovered": true, "reprojection_px": 2.1}
+  },
+  "frame": {"width": 1280, "height": 720},
+  "game": {
+    "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1",
+    "observed_fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 1",
+    "turn": "black",
+    "last_move": "e4",
+    "history": ["e4"],
+    "check": false,
+    "outcome": null
+  },
+  "capture": {"capturing": false, "last": {...}},
+  "clock": {"white_ms": 300000, "black_ms": 300000, "turn": "white", "running": true, "flagged": null},
+  "advice": {"white": [...], "black": [...], "fen": "...", "at": 1234567890.123, "engine": "stockfish"},
+  "status": {"message": "Board locked.", "kind": "success"},
+  "settings": {"confidence": 0.38, "engine": "/usr/bin/stockfish", "model": "models/best.pt", "source": "http://..."}
+}
 ```
-$ python tools/benchmark_detector.py
-flat empty         ok  err=    2.9px max=    4.1   0.66s  slid-laps-cps
-flat full          ok  err=    3.0px max=    4.4   2.45s  slid-laps-cps
-steep full         ok  err=    4.7px max=    7.6   2.15s  slid-laps-cps
-...
-11/11 within 20px   median=3.6px
+
+### MoveAdvice Object
+
+```json
+{
+  "uci": "e2e4",
+  "san": "e4",
+  "from_square": "e2",
+  "to_square": "e4",
+  "evaluation": "+0.35",
+  "score_cp": 35,
+  "mate_in": null,
+  "line": "e4 e5 Nf3 Nc6 Bb5"
+}
 ```
 
-## Layout
+## Configuration Reference
 
-```
-src/chess_vision/
-  config.py          every tunable constant, as frozen dataclasses
-  camera.py          threaded grabber; replays a still image if the source is one
-  pipeline.py        the one background loop; owns everything, exposes a snapshot dict
-  cli.py             web | detect
-  board/
-    slid.py laps.py cps.py    the three stages of arXiv:1708.03898
-    refine.py                 grid lock onto the playable 8x8, and board_fit
-    lock.py                   finds the board and keeps checking it
-    pose.py                   camera pose from the four corners
-    detector.py               the iterative driver
-    segmenter.py              YOLO-World + SAM fallback
-    mapper.py                 homography, pixel <-> square, calibration file
-    geometry.py               shared primitives
-  pieces/
-    detector.py        YOLO inference, base-point anchoring, de-duplication
-    assign.py          predicted piece boxes -> one global square assignment
-    shapes.py          how big the pieces actually are, in millimetres
-    labels.py          model class names -> python-chess pieces
-  game/
-    tracker.py         EMA smoothing, and the reference image a press reads against
-    moves.py           legal-move matching, repairing a position vision can see
-    engine.py          Stockfish via UCI, with a material-count fallback
-    clock.py           two-sided clock with increment
-  web/
-    server.py          FastAPI: MJPEG stream, state websocket, command endpoints
-    static/            index.html, style.css, app.js
-tests/
-  test_mapper_rotation.py     the 4-way rotation table, pinned
-  test_capture_on_press.py    one press, one reading, one move
-tools/
-  _scene.py                   synthetic boards with a real 3-D camera
-  benchmark_detector.py
-  benchmark_assignment.py
-  benchmark_board3d.py
-```
+All settings live in `src/chess_vision/config.py` as frozen dataclasses.
+Override via CLI flags or construct `Settings` programmatically.
 
-`VisionPipeline` is the only object either front-end talks to. It runs one
-thread: grab a frame, detect pieces (at `idle_detect_hz`), map them to
-squares, smooth, render the annotated frame. Committing a move is not part of
-that loop — `capture_move()` does it, from the clock press. Everything else
-reads `pipeline.snapshot()`, which is already JSON-shaped.
+### CameraConfig
+| Field | Default | Description |
+|-------|---------|-------------|
+| `source` | `http://192.168.42.234:4747/video` | Camera URL, device index, or image path |
+| `jpeg_quality` | 72 | MJPEG stream quality (1-100) |
+| `stream_max_width` | 960 | Downscale width for stream |
 
-## Running it
+### PieceConfig
+| Field | Default | Description |
+|-------|---------|-------------|
+| `model_path` | auto-find `best.pt` | YOLO piece detection weights |
+| `imgsz` | 800 | Inference image size |
+| `conf` | 0.38 | Detection confidence threshold |
+| `iou` | 0.50 | NMS IoU threshold |
+| `dedup_radius_px` | 18.0 | Base-point deduplication radius |
+| `base_lift_ratio` | 0.28 | Fraction of box height to lift for piece base |
 
-Requires a YOLO piece model at `models/best.pt` (or `best.pt`). Stockfish is
-found on `PATH` if installed; without it the advisor falls back to a material
-count.
+### ShapeConfig
+| Field | Default | Description |
+|-------|---------|-------------|
+| `square_mm` | 57.0 | Physical square size (one knob for all pieces) |
+| `calibration_file` | `piece_shapes.npz` | Optional measured overrides |
 
+### AssignConfig
+| Field | Default | Description |
+|-------|---------|-------------|
+| `enabled` | true | Use global assignment (requires pose) |
+| `foot_weight` | 0.75 | Bottom edge weight when fully visible |
+| `occluded_foot_weight` | 0.15 | Bottom edge weight when occluded |
+| `knight_scale` | 0.85 | Knight geometric cost scale |
+| `huber_delta` | 1.0 | Huber loss delta |
+| `conf_weight` | 0.35 | Confidence cost weight |
+| `size_weight` | 0.40 | Size mismatch cost weight |
+| `pawn_backrank_penalty` | 0.90 | Penalty for pawn on back rank |
+| `tracked_bonus` | 0.10 | Bonus for matching tracked position |
+| `cost_cap` | 10.0 | Max assignment cost |
+| `cost_limit` | 1.35 | Rejection threshold (in square units) |
+| `occlusion_overlap_frac` | 0.35 | Horizontal overlap for occlusion test |
+| `occlusion_pin_frac` | 0.15 | Vertical pin fraction for occlusion test |
+
+### DetectorConfig (SLID/LAPS/CPS)
+| Field | Default | Description |
+|-------|---------|-------------|
+| `work_size` | 500 | Working image size for detection |
+| `max_stages` | 3 | Max refinement iterations |
+| `error_threshold` | 0.30 | Stop when E < threshold |
+| `segmentation_fallback` | true | YOLO-World+SAM when geometry fails |
+
+### LockConfig
+| Field | Default | Description |
+|-------|---------|-------------|
+| `enabled` | true | Enable automatic board tracking |
+| `lock_fit` | 0.70 | Fit threshold to accept saved calibration |
+| `good_fit` | 0.55 | Fit to reset bad streak (hysteresis) |
+| `lost_fit` | 0.35 | Fit below which board is "lost" |
+| `bad_streak` | 4 | Consecutive bad fits before LOST |
+| `validate_period_s` | 0.5 | Validation interval when locked |
+| `detect_period_s` | 1.0 | Detection interval when searching |
+| `detect_backoff_max_s` | 8.0 | Max exponential backoff |
+| `consensus` | 2 | Consecutive detections to agree |
+| `consensus_tol_px` | 12.0 | Pixel tolerance for consensus |
+| `commit_px` | 2.0 | Deadband for corner commits |
+| `smoothing_window` | 5 | Corner smoothing window |
+
+### TrackerConfig
+| Field | Default | Description |
+|-------|---------|-------------|
+| `ema_alpha` | 0.30 | EMA smoothing factor |
+| `occupancy_threshold` | 0.44 | Min occupied probability |
+| `square_diff_threshold` | 14.0 | Pixel diff to consider square changed |
+
+### CaptureConfig
+| Field | Default | Description |
+|-------|---------|-------------|
+| `settle_frames` | 5 | Frames to vote over on press |
+| `settle_timeout_s` | 2.0 | Max time to collect frames |
+| `vote_fraction` | 0.5 | Majority fraction for occupancy |
+| `relaxed_diff_scale` | 0.55 | Diff threshold scale for 2nd pass |
+| `relaxed_min_gain` | 2.0 | Min gain for relaxed pass |
+
+### EngineConfig
+| Field | Default | Description |
+|-------|---------|-------------|
+| `path` | auto-find `stockfish` | Stockfish binary path |
+| `depth` | 16 | Search depth |
+| `multipv` | 3 | Multi-PV lines |
+| `timeout_s` | 8.0 | Analysis timeout |
+
+### ClockConfig
+| Field | Default | Description |
+|-------|---------|-------------|
+| `base_seconds` | 300 | Initial time per side (5 min) |
+| `increment_seconds` | 3 | Fischer increment |
+
+### WebConfig
+| Field | Default | Description |
+|-------|---------|-------------|
+| `host` | 127.0.0.1 | Bind address |
+| `port` | 8000 | Port |
+| `state_hz` | 8.0 | WebSocket push rate |
+
+### Settings (top-level)
+| Field | Default | Description |
+|-------|---------|-------------|
+| `calibration_file` | `board_corners.npz` | Saved board corners |
+| `warp_size` | 800 | Warped board canvas size |
+
+## Deployment Guide
+
+### Requirements
+- Python 3.13+
+- OpenCV with video I/O support
+- PyTorch (CUDA recommended for YOLO)
+- Stockfish (optional, for engine advice)
+
+### Installation
 ```bash
-uv sync
-uv run chess-vision web --source http://192.168.1.50:4747/video
-uv run chess-vision web --source 0            # a webcam
-uv run chess-vision web --source photo.jpg    # replay a still, for testing
+uv sync                    # install dependencies
+uv run chess-vision web    # run web server
 ```
 
-Set the camera, model, thresholds, clock and port in `src/chess_vision/config.py`,
-or override the common ones on the command line (`--source`, `--model`,
-`--conf`, `--host`, `--port`).
+### Model Placement
+Place YOLO piece model at one of:
+- `models/best.pt`
+- `runs/chess_yolo11m/exp_high_acc/weights/best.pt`
+- `best.pt` (project root)
 
-### HTTP API
+### Camera Sources
+| Source Type | Example |
+|-------------|---------|
+| IP Webcam (IP Webcam app) | `http://192.168.1.50:4747/video` |
+| USB Webcam | `0` (or `/dev/video0`) |
+| Still Image (testing) | `photo.jpg` |
+| RTSP Stream | `rtsp://user:pass@192.168.1.100:554/stream` |
 
-| Method | Path | |
-| --- | --- | --- |
-| `GET` | `/` | the interface |
-| `GET` | `/stream.mjpg` | annotated camera stream |
-| `GET` | `/snapshot.jpg` | one high-quality frame |
-| `GET` | `/capture.jpg` | the frame the last press was read from |
-| `GET` | `/api/state` | full state as JSON |
-| `WS` | `/ws` | the same, pushed at 8 Hz |
-| `POST` | `/api/board/auto-detect` | run the detector on the current frame |
-| `POST` | `/api/board/corner` · `/corner/move` · `/corners` · `/clear` · `/rotate` | calibration |
-| `POST` | `/api/analyze` | engine advice for both sides |
-| `POST` | `/api/game/reset` | new game |
-| `POST` | `/api/game/capture` | read the board now, commit at most one move |
-| `POST` | `/api/clock/start` · `/pause` · `/press` · `/reset` | clock |
-| `POST` | `/api/settings/confidence` | detection threshold |
+### Production Deployment (systemd)
+```ini
+# /etc/systemd/system/chess-vision.service
+[Unit]
+Description=Chess Vision
+After=network.target
 
-Interactive docs at `/api/docs`.
+[Service]
+Type=simple
+User=chessvision
+WorkingDirectory=/opt/chess-vision
+ExecStart=/opt/chess-vision/.venv/bin/python -m chess_vision web
+Restart=on-failure
+Environment=CUDA_VISIBLE_DEVICES=0
+
+[Install]
+WantedBy=multi-user.target
+```
+
+### Docker
+```dockerfile
+FROM python:3.13-slim
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+RUN pip install uv && uv sync --frozen
+COPY . .
+EXPOSE 8000
+CMD ["uv", "run", "chess-vision", "web", "--host", "0.0.0.0"]
+```
+
+## Extending the System
+
+### Adding a Piece Detector Plugin
+1. Implement `PieceDetectorProtocol` from `interfaces.py`
+2. Register in `detectors/__init__.py`:
+   ```python
+   from interfaces import PieceDetectorProtocol
+   
+   def create_my_detector(config) -> PieceDetectorProtocol:
+       return MyDetector(config)
+   
+   PIECE_DETECTORS["my_detector"] = create_my_detector
+   ```
+3. Select via config: `Settings(pieces=PieceConfig(model_path="my_detector"))`
+
+### Adding a Board Detector Plugin
+1. Implement `BoardDetectorProtocol`
+2. Register in `detectors/__init__.py`:
+   ```python
+   BOARD_DETECTORS["my_board_detector"] = create_my_board_detector
+   ```
+3. Select via `DetectorConfig`
+
+### Testing with Mocks
+```python
+from chess_vision.interfaces import PieceDetectorProtocol, FrameSource
+from chess_vision.pipeline import VisionPipeline
+
+class FakeDetector:
+    def warmup(self): pass
+    def detect(self, frame, conf=None):
+        return []  # empty board
+
+class FakeCamera:
+    def read(self): return (True, np.zeros((720,1280,3)), 1)
+    def release(self): pass
+
+pipe = VisionPipeline(
+    piece_detector=FakeDetector(),
+    camera=FakeCamera(),
+    autostart=False
+)
+```
+
+### Benchmarking
+```bash
+uv run python tools/benchmark_detector.py      # board detector accuracy
+uv run python tools/benchmark_assignment.py    # piece assignment accuracy
+uv run python tools/benchmark_board3d.py       # corner accuracy with solid pieces
+```
+
+## Testing Strategy
+
+| Test Type | Command | Coverage |
+|-----------|---------|----------|
+| Unit | `uv run pytest tests/` | 14 tests, all passing |
+| Integration | `test_capture_on_press.py` | Full press→move pipeline |
+| Benchmarks | `tools/benchmark_*.py` | Offline, no camera needed |
+| Manual E2E | `chess-vision web` + browser | Visual verification |
+
+## License
+
+MIT

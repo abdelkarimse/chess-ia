@@ -22,16 +22,16 @@ import numpy as np
 from .geometry import is_convex, order_corners, polygon_area
 
 CANVAS = 800
-QUAD_SIDE = 280          # leaves ~0.9 quad widths of context on every side
+QUAD_SIDE = 280
 MIDPOINT_WEIGHT = 0.9
 COMB_CANDIDATES = 12
 RING_PENALTY = 0.7
 MIN_BOARD_FIT = 0.25
 
-# Geometry for board_fit(): the quad is warped to SCORE_SIDE inside a
-# SCORE_CANVAS square, so the one-cell ring that _board_edge_fit needs stays
-# inside the image. Scoring a quad warped tight to its own bounds returns 0.0,
-# because that ring falls outside and _cell_means degenerates.
+
+
+
+
 SCORE_CANVAS = 640
 SCORE_SIDE = 480
 
@@ -65,9 +65,9 @@ def _comb_candidates(
     peaks = _peak_profile(profile)
     length = len(profile)
 
-    # The board edge can fall just outside the canvas when the coarse quad sits
-    # off-centre inside it. Allow the comb to overhang by one square on each
-    # side: the warp replicates the border, so those lines simply score nothing.
+
+
+
     overhang = float(step_max)
     starts = np.arange(-overhang, length, 2, dtype=np.float32)
     steps = np.arange(step_min, step_max + 1, 2, dtype=np.float32)
@@ -93,7 +93,7 @@ def _comb_candidates(
         if not np.isfinite(scores[i, j]):
             break
         comb = starts[i] + steps[j] * line_index
-        # Reject combs that merely nudge one already accepted.
+
         if any(np.abs(comb - other).max() < steps[j] * 0.3 for other in results):
             continue
         results.append(comb)
@@ -108,8 +108,8 @@ def _cell_means(gray: np.ndarray, xs: np.ndarray, ys: np.ndarray) -> np.ndarray 
     """
     integral = cv2.integral(gray.astype(np.float32))
     height, width = gray.shape
-    # Corner bands: outside the piece that stands in the middle of the square,
-    # inside the grid lines that bound it.
+
+
     bands = ((0.08, 0.26), (0.74, 0.92))
     rows, cols = len(ys) - 1, len(xs) - 1
     cells = np.zeros((rows, cols), dtype=np.float32)
@@ -134,7 +134,7 @@ def _cell_means(gray: np.ndarray, xs: np.ndarray, ys: np.ndarray) -> np.ndarray 
                     samples.append(block / float((iy1 - iy0) * (ix1 - ix0)))
             if not samples:
                 return None
-            # Median, not mean: a piece or its shadow may still reach one corner.
+
             cells[row, col] = float(np.median(samples))
     return cells
 
@@ -199,14 +199,14 @@ def refine_playable_quad(
     )
     to_canvas = cv2.getPerspectiveTransform(quad, destination)
     to_frame = cv2.getPerspectiveTransform(destination, quad)
-    # Replicate the border: zero-fill outside the photo would draw a hard edge
-    # straight across the canvas and the comb search would lock onto it.
+
+
     canvas = cv2.warpPerspective(
         frame_bgr, to_canvas, (CANVAS, CANVAS), borderMode=cv2.BORDER_REPLICATE
     )
 
     vertical, horizontal = _gradient_profiles(canvas)
-    # The true board is somewhere between half and three times the coarse quad.
+
     step_min = max(8, int(QUAD_SIDE * 0.5 / 8))
     step_max = min((CANVAS - 1) // 8, int(QUAD_SIDE * 2.6 / 8))
 
@@ -221,13 +221,13 @@ def refine_playable_quad(
         for ys in y_combs:
             aspect = (xs[-1] - xs[0]) / max(ys[-1] - ys[0], 1e-6)
             if not 0.6 <= aspect <= 1.6:
-                continue  # a warped board stays roughly square in canvas space
+                continue
             fit = _board_edge_fit(gray, xs, ys)
             if fit > best_fit:
                 best_fit, best_pair = fit, (xs, ys)
 
     if best_pair is None or best_fit < MIN_BOARD_FIT:
-        return quad, -np.inf  # no convincing grid; keep what CPS found
+        return quad, -np.inf
 
     xs, ys = best_pair
     corners_canvas = np.array(
